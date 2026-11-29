@@ -1,11 +1,11 @@
 {
   "name": "w-data-csv",
-  "version": "1.0.80",
+  "version": "1.0.81",
   "main": "dist/w-data-csv.umd.js",
   "dependencies": {
     "csv-parser": "^3.2.1",
     "strip-bom-stream": "^5.0.0",
-    "wsemi": "^1.9.86"
+    "wsemi": "^1.9.87"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.32"
