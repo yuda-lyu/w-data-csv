@@ -1,14 +1,15 @@
 {
   "name": "w-data-csv",
-  "version": "1.0.91",
+  "version": "1.0.92",
+  "description": "CSV字串解析與CSV檔讀寫之工具",
   "main": "dist/w-data-csv.umd.js",
   "dependencies": {
     "csv-parser": "^3.2.1",
     "strip-bom-stream": "^5.0.0",
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -22,7 +23,10 @@
     "package",
     "tool",
     "csv",
-    "nodejs"
+    "nodejs",
+    "parse",
+    "CSV解析",
+    "CSV讀寫"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"
