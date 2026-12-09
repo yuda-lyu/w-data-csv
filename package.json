@@ -1,12 +1,12 @@
 {
   "name": "w-data-csv",
-  "version": "1.0.96",
+  "version": "1.0.97",
   "description": "CSV字串解析與CSV檔讀寫之工具",
   "main": "dist/w-data-csv.umd.js",
   "dependencies": {
     "csv-parser": "^3.2.1",
     "strip-bom-stream": "^5.0.0",
-    "wsemi": "^1.9.111"
+    "wsemi": "^1.9.112"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.40"
