@@ -124,20 +124,22 @@ describe('readOpt', function() {
         assert.strict.deepEqual(err !== null, true)
     })
 
-    it('test reject payload, 檢核失敗時仍reject字串', async function() {
+    it('test reject payload, 檢核失敗時reject固定訊息之Error且不含路徑', async function() {
         let e1 = null
         await wdc.parseCsv('')
             .catch((e) => {
                 e1 = e
             })
-        assert.strict.deepEqual(e1, 'inp is not an effective string')
+        assert.strict.equal(e1 instanceof Error, true)
+        assert.strict.equal(e1.message, 'invalid inp: must be a non-empty string')
 
         let e2 = null
         await wdc.readCsv('./no-such-file.csv')
             .catch((e) => {
                 e2 = e
             })
-        assert.strict.deepEqual(e2, 'fp[./no-such-file.csv] is not exist')
+        assert.strict.equal(e2 instanceof Error, true)
+        assert.strict.equal(e2.message, 'invalid fp: must be an existing file')
     })
 
 })

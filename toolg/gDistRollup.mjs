@@ -15,15 +15,14 @@ async function rp() {
         nameDistType: 'kebabCase',
         // bNodePolyfill: true,
         // bMinify: false,
+        //strip-bom-stream為ESM-only, 列為外部相依時產物以require取得命名空間物件而非函式, 故打包進產物
         globals: {
             'fs': 'fs',
             'csv-parser': 'csv-parser',
-            'strip-bom-stream': 'strip-bom-stream',
         },
         external: [
             'fs',
             'csv-parser',
-            'strip-bom-stream',
         ],
     })
         .catch((err) => {

@@ -22,3 +22,15 @@
 - **修前綠之案是刻意保留之行為守門**:換行移除、空列與空格、多批輸出、backpressure、其餘型別維持原寫法、有效data覆寫、`[]`合法等案於修前版亦通過(證明本輪未改既有行為),不是無鑑別力;修前紅/綠分列於修正報告.
 - **變異鏡像之測試會遺留被截斷之版控內測試產物**:對變異版跑`write`類測試時,若變異使行程崩潰(如V8堆積記憶體不足、離開碼134),已開檔截斷之`./g-test-out.csv`(版控內之測試產物)留為0位元組而於`git status`現為已修改.收尾前以`git status`查有無非預期之已修改檔,以正確碼重跑全套(`write.test.mjs`會重寫該檔)後應回復為與HEAD相同.測試之暫存夾`test/_tmp/<案名>/`亦因崩潰而殘留,須手動清除.
 - **新測試檔須在開跑變異檢查前先過專案之eslint**:本套件新測試檔曾有35處錯誤(引號、`brace-style`、`promise/param-names`、`no-new-wrappers`),修正雖不改語意,仍使已跑之變異檢查失效而須整輪重跑(約15分鐘).
+
+## 原子寫入、選項型別與固定錯誤訊息(2026-12-22,dc1117)
+
+- **`pipeline`任一段失敗,來源stream也會發`error`**:`pipeline`以同一錯誤`destroy`其餘各段.只聽來源之`error`就把「解析失敗」報成「讀檔失敗」,且只在讀取尚未結束(檔案大於串流緩衝)時發作——小檔之案全綠.改為以解析段是否先發`error`判別;測試須含二十萬列以上之檔.
+- **使用端回呼`throw`假值會使promise永不結束**:`csv-parser`之`mapValues`／`mapHeaders`於末列(走`_flush`)拋`null`、`undefined`、`0`、`''`、`false`時,Node串流視為無錯誤.改前即如此;現以包裝改拋`Error`.
+- **污染`Object.prototype.headers`為非函式值,會在`csv-parser`內部(`emit('headers')`,事件表繼承原型)拋錯**,與本套件是否讀繼承鍵無關;原型污染之案對`headers`用函式值.
+- **惡意錯誤物件(取`code`／`message`即拋錯)之`Error`實例,會在Node串流內部先行拋錯(Uncaught)**;要測本套件之防護,用一般物件,或由非串流路徑(改名替身)注入.
+- **替身串流於`write`內`destroy()`(無錯誤)會使等`drain`者永不結束**(`write`回`false`而`drain`、`error`皆不來);要測「未寫完即關閉」,在`final`內`destroy()`.
+- **暫換`fs`成員之案逾時,替身會留給後案**,整串紅看似多個缺陷;先看第一個逾時者,跑新測試時給短逾時(30秒).
+- **Windows上另一Node行程以一般`openSync`持檔,即足以使改名取代回`EPERM`**(`unlink`則不會),真實占用案不需獨占旗標;「放開後重試成功」之案以第一次改名失敗為放開時點,不以持有時間賭重試預算.
+- **`strip-bom-stream@5`為ESM-only**:UMD產物之`require`得到`{ default }`,呼叫即`TypeError`;改前之`dist`同樣失敗(README早有註明);已改為打包進產物(R-BUILD-01),`test/distExternals.test.mjs`守住`external`清單.打包驗證要實際`require`產物並呼叫,只看打包成功不足.
+- **用`getOptReader`即同時有了`opt.debug`行為**:`tag`、種類描述、預設描述三種引數只在`debug`警告可觀察,改壞它們時一般測試全綠;要以`debug: true`之案釘住完整訊息並寫進JSDoc.警告每行程同函數同鍵只出一次,同一測試檔內只能有一案觸發.讀取拋錯之鍵若自行略過(不呼叫讀取器),`debug`就不會警告.

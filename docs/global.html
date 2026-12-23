@@ -140,7 +140,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDataCsv.mjs.html">WDataCsv.mjs</a>, <a href="WDataCsv.mjs.html#line457">line 457</a>
+        <a href="WDataCsv.mjs.html">WDataCsv.mjs</a>, <a href="WDataCsv.mjs.html#line747">line 747</a>
     </li></ul></dd>
     
 
@@ -216,13 +216,15 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>解析CSV字串</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>解析CSV字串</p>
+<p>opt須為一般物件且只讀其自有屬性。下列透傳鍵決定資料如何切欄：未給(undefined、null)與讀取拋錯之鍵維持csv-parser之預設；給了而型別不合者reject(訊息為'invalid opt.&lt;鍵名&gt;: must be &lt;種類&gt;'，不含傳入之值)；opt非一般物件(陣列、字串、類別實例、Object.create(自訂原型)等)或不可讀者reject('invalid opt: must be a readable object')。</p>
+<p>失敗一律reject Error，訊息為固定詞彙，不含輸入值；不寫console。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDataCsv.mjs.html">WDataCsv.mjs</a>, <a href="WDataCsv.mjs.html#line127">line 127</a>
+        <a href="WDataCsv.mjs.html">WDataCsv.mjs</a>, <a href="WDataCsv.mjs.html#line290">line 290</a>
     </li></ul></dd>
     
 
@@ -435,7 +437,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入回傳數據格式字串，可選ltdt(各數據列為物件)或mat(各數據列為陣列)，預設ltdt</p></td>
+            <td class="description last"><p>輸入回傳數據格式字串，可選ltdt(各數據列為物件)或mat(各數據列為陣列)，非預期之輸入視為未給，預設ltdt</p></td>
         </tr>
 
     
@@ -476,7 +478,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入標頭設定，給false代表無標頭列，給陣列代表無標頭列且以此陣列為欄名，不給則取第1列為標頭。因csv-parser於給true時會使各列成為_0,_1等溢出鍵之壞數據，故給true時視為不給。另mode為mat時本設定固定為false</p></td>
+            <td class="description last"><p>輸入標頭設定，給false代表無標頭列，給陣列代表無標頭列且以此陣列為欄名(元素可為字串、有限數字、null(丟棄該欄)、undefined(以_i為欄名))，不給則取第1列為標頭。因csv-parser於給true時會使各列成為_0,_1等溢出鍵之壞數據，故給true時視為不給。另mode為mat時本設定固定為false</p></td>
         </tr>
 
     
@@ -489,7 +491,10 @@
             <td class="type">
             
                 
-<span class="param-type">Number</span>
+<span class="param-type">Integer</span>
+|
+
+<span class="param-type">String</span>
 
 
 
@@ -514,7 +519,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入解析前跳過列數整數。因csv-parser之註解列不計入行號，故與skipComments併用時計數基準會位移，兩者不建議同時使用</p></td>
+            <td class="description last"><p>輸入解析前跳過列數之非負整數(數字字串亦可)。因csv-parser之註解列不計入行號，故與skipComments併用時計數基準會位移，兩者不建議同時使用</p></td>
         </tr>
 
     
@@ -555,7 +560,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入忽略註解列設定，給true代表跳過#開頭之列，給字串代表以該字元為註解符</p></td>
+            <td class="description last"><p>輸入忽略註解列設定，給true代表跳過#開頭之列，給單一字元代表以該字元為註解符。因csv-parser僅比對首個byte，註解符宜用單位元組字元</p></td>
         </tr>
 
     
@@ -593,7 +598,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入欄位分隔字元，因csv-parser僅取首個byte，故須為單字元</p></td>
+            <td class="description last"><p>輸入欄位分隔字元，須為單一位元組之單字元字串</p></td>
         </tr>
 
     
@@ -631,7 +636,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入引號字元，因csv-parser僅取首個byte，故須為單字元</p></td>
+            <td class="description last"><p>輸入引號字元，須為單一位元組之單字元字串，給''代表關閉引號處理</p></td>
         </tr>
 
     
@@ -645,6 +650,9 @@
             
                 
 <span class="param-type">String</span>
+|
+
+<span class="param-type">Boolean</span>
 
 
 
@@ -669,7 +677,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入逃逸字元，因csv-parser僅取首個byte，故須為單字元</p></td>
+            <td class="description last"><p>輸入逃逸字元，須為單一位元組之單字元字串，給''或false代表同quote</p></td>
         </tr>
 
     
@@ -707,7 +715,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入行尾字元，因csv-parser僅取首個byte，故須為單字元</p></td>
+            <td class="description last"><p>輸入行尾字元，須為單一位元組之單字元字串</p></td>
         </tr>
 
     
@@ -834,7 +842,10 @@
             <td class="type">
             
                 
-<span class="param-type">Number</span>
+<span class="param-type">Integer</span>
+|
+
+<span class="param-type">String</span>
 
 
 
@@ -859,7 +870,125 @@
                 </td>
             
 
-            <td class="description last"><p>輸入單列位元組數上限整數</p></td>
+            <td class="description last"><p>輸入單列位元組數上限之正整數(數字字串亦可)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入診斷輸出函式，格式為(label, safe, detail)=&gt;{}，給予時解析失敗之原錯誤交給它，預設不輸出</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>logDetail</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入失敗時是否於console輸出遮罩後之原錯誤，須為true才生效(opt.funLog已給時不作用)，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於選項非預期而改用預設時(mode非預期、解析選項讀取拋錯)輸出警告，須為true才生效，opt.funLog已給時以(警告訊息, 資訊物件)交給它，否則console.warn，預設false</p></td>
         </tr>
 
     
@@ -892,7 +1021,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve回傳ltdt(各數據列為物件陣列)或mat(二維陣列)，reject回傳錯誤訊息</p>
+    <p>回傳Promise，resolve回傳ltdt(各數據列為物件陣列)或mat(二維陣列)，reject回傳Error，訊息如'invalid inp: must be a non-empty string'、'invalid opt.separator: must be a single-byte character'、'Row length does not match headers'、'Row exceeds the maximum size'、'can not parse csv'</p>
 </div>
 
 
@@ -929,13 +1058,14 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>讀取CSV檔，自動清除BOM</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>讀取CSV檔，自動清除BOM</p>
+<p>fp須為一般檔案(連結、資料夾與特殊項目不收)。opt之處理同parseCsv。失敗一律reject Error，訊息為固定詞彙，不含輸入值與路徑；檔案系統之原錯誤碼保留於err.code。不寫console。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDataCsv.mjs.html">WDataCsv.mjs</a>, <a href="WDataCsv.mjs.html#line185">line 185</a>
+        <a href="WDataCsv.mjs.html">WDataCsv.mjs</a>, <a href="WDataCsv.mjs.html#line355">line 355</a>
     </li></ul></dd>
     
 
@@ -1148,7 +1278,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入回傳數據格式字串，可選ltdt(各數據列為物件)或mat(各數據列為陣列)，預設ltdt</p></td>
+            <td class="description last"><p>輸入回傳數據格式字串，可選ltdt(各數據列為物件)或mat(各數據列為陣列)，非預期之輸入視為未給，預設ltdt</p></td>
         </tr>
 
     
@@ -1189,7 +1319,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入標頭設定，給false代表無標頭列，給陣列代表無標頭列且以此陣列為欄名，不給則取第1列為標頭。因csv-parser於給true時會使各列成為_0,_1等溢出鍵之壞數據，故給true時視為不給。另mode為mat時本設定固定為false</p></td>
+            <td class="description last"><p>輸入標頭設定，給false代表無標頭列，給陣列代表無標頭列且以此陣列為欄名(元素可為字串、有限數字、null(丟棄該欄)、undefined(以_i為欄名))，不給則取第1列為標頭。因csv-parser於給true時會使各列成為_0,_1等溢出鍵之壞數據，故給true時視為不給。另mode為mat時本設定固定為false</p></td>
         </tr>
 
     
@@ -1202,7 +1332,10 @@
             <td class="type">
             
                 
-<span class="param-type">Number</span>
+<span class="param-type">Integer</span>
+|
+
+<span class="param-type">String</span>
 
 
 
@@ -1227,7 +1360,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入解析前跳過列數整數。因csv-parser之註解列不計入行號，故與skipComments併用時計數基準會位移，兩者不建議同時使用</p></td>
+            <td class="description last"><p>輸入解析前跳過列數之非負整數(數字字串亦可)。因csv-parser之註解列不計入行號，故與skipComments併用時計數基準會位移，兩者不建議同時使用</p></td>
         </tr>
 
     
@@ -1268,7 +1401,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入忽略註解列設定，給true代表跳過#開頭之列，給字串代表以該字元為註解符</p></td>
+            <td class="description last"><p>輸入忽略註解列設定，給true代表跳過#開頭之列，給單一字元代表以該字元為註解符。因csv-parser僅比對首個byte，註解符宜用單位元組字元</p></td>
         </tr>
 
     
@@ -1306,7 +1439,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入欄位分隔字元，因csv-parser僅取首個byte，故須為單字元</p></td>
+            <td class="description last"><p>輸入欄位分隔字元，須為單一位元組之單字元字串</p></td>
         </tr>
 
     
@@ -1344,7 +1477,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入引號字元，因csv-parser僅取首個byte，故須為單字元</p></td>
+            <td class="description last"><p>輸入引號字元，須為單一位元組之單字元字串，給''代表關閉引號處理</p></td>
         </tr>
 
     
@@ -1358,6 +1491,9 @@
             
                 
 <span class="param-type">String</span>
+|
+
+<span class="param-type">Boolean</span>
 
 
 
@@ -1382,7 +1518,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入逃逸字元，因csv-parser僅取首個byte，故須為單字元</p></td>
+            <td class="description last"><p>輸入逃逸字元，須為單一位元組之單字元字串，給''或false代表同quote</p></td>
         </tr>
 
     
@@ -1420,7 +1556,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入行尾字元，因csv-parser僅取首個byte，故須為單字元</p></td>
+            <td class="description last"><p>輸入行尾字元，須為單一位元組之單字元字串</p></td>
         </tr>
 
     
@@ -1547,7 +1683,10 @@
             <td class="type">
             
                 
-<span class="param-type">Number</span>
+<span class="param-type">Integer</span>
+|
+
+<span class="param-type">String</span>
 
 
 
@@ -1572,7 +1711,125 @@
                 </td>
             
 
-            <td class="description last"><p>輸入單列位元組數上限整數</p></td>
+            <td class="description last"><p>輸入單列位元組數上限之正整數(數字字串亦可)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入診斷輸出函式，格式為(label, safe, detail)=&gt;{}，給予時讀取或解析失敗之原錯誤交給它，預設不輸出</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>logDetail</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入失敗時是否於console輸出遮罩後之原錯誤，須為true才生效(opt.funLog已給時不作用)，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於選項非預期而改用預設時(mode非預期、解析選項讀取拋錯)輸出警告，須為true才生效，opt.funLog已給時以(警告訊息, 資訊物件)交給它，否則console.warn，預設false</p></td>
         </tr>
 
     
@@ -1605,7 +1862,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve回傳ltdt(各數據列為物件陣列)或mat(二維陣列)，reject回傳錯誤訊息</p>
+    <p>回傳Promise，resolve回傳ltdt(各數據列為物件陣列)或mat(二維陣列)，reject回傳Error，訊息如'invalid fp: must be a non-empty string'、'invalid fp: must be an existing file'、'can not read file'、'can not parse csv'及opt之'invalid opt.…'</p>
 </div>
 
 
@@ -1644,14 +1901,15 @@
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>輸出數據至CSV檔案</p>
 <p>格之編碼由wsemi之getCsvStrFromData負責，分批編碼後以串流逐段寫入(單批字串遠低於V8字串上限，撞backpressure時等drain)，本函數不另訂引號規則。分欄符號為逗號、分列符號為\r\n。字串格以雙引號包住，格內之雙引號寫為兩個雙引號(RFC 4180)，格內之換行(\r\n、\r、\n)移除；布林值為true、false，數值依原值轉字串，皆不加引號；其他型別之格依cstr轉字串(mat模式下，null、undefined、一般物件、陣列、Date、函式、NaN為空欄，String包裝物件、Symbol轉出其文字)，轉出之文字含逗號、雙引號或換行者(如new String('a,b')、Symbol('a,b'))比照字串格處理。mode為ltdt時，各格先由wsemi之ltdtkeysheads2mat轉為mat之格(null為字串null、undefined為空字串、Date為ISO字串、物件與陣列為JSON字串、布林為字串true或false、數值維持數值)，再依上述規則編碼，故ltdt模式下之null、Date、物件不是空欄。各列之格僅讀取一次(估算批界與編碼用同一份讀出之值)。</p>
-<p>data於開檔前檢查，無效時以固定訊息reject(字串)、不開檔，既有檔原樣保留(不被截斷)。data須為陣列；mode為mat時各列須為陣列，mode為ltdt時各列須為物件(欄位由opt.keys指定，未指定則取各列之鍵)；僅含單一空列之data(如[[]])亦無效。空陣列[]為合法資料，寫出只含BOM之檔(bom為false時為空檔)。</p>
-<p>已知限制：開檔後才發生之失敗(如磁碟空間不足、其後批之列取值拋錯)會reject，但檔案已被開啟截斷，留下寫到一半之檔。</p></li></ul></dd>
+<p>fp與data於開檔前檢查，無效時reject、不開檔，既有檔原樣保留。data須為陣列；mode為mat時各列須為陣列，mode為ltdt時各列須為物件(欄位由opt.keys指定，未指定則取各列之鍵)；僅含單一空列之data(如[[]])亦無效。空陣列[]為合法資料，寫出只含BOM之檔(bom為false時為空檔)。</p>
+<p>原子寫入：內容先寫到與目標同資料夾之暫存檔(檔名為「目標檔名.pid.亂數.tmp」)，全部寫完並關閉後才改名取代目標。任何失敗(取值拋錯、磁碟空間不足、改名失敗)皆刪除暫存檔、目標維持原內容並reject。改名遇占用類錯誤(EPERM、EBUSY、EACCES，例如目標被他行程開著)重試3次(間隔50、100、150毫秒)，用盡即reject，不退回就地覆寫。上層資料夾不存在時reject(不建立)。同一目標同時多次呼叫時，結果為其中一次之完整內容。取代會建立新檔：原檔之權限與屬性不沿用，原檔之其他硬連結仍指向舊內容；行程於寫入中途被終止時可能留下暫存檔。</p>
+<p>失敗一律reject Error，訊息為固定詞彙，不含輸入值與路徑；檔案系統之原錯誤碼保留於err.code。不寫console。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDataCsv.mjs.html">WDataCsv.mjs</a>, <a href="WDataCsv.mjs.html#line319">line 319</a>
+        <a href="WDataCsv.mjs.html">WDataCsv.mjs</a>, <a href="WDataCsv.mjs.html#line659">line 659</a>
     </li></ul></dd>
     
 
@@ -1761,7 +2019,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入檔案位置字串</p></td>
+            <td class="description last"><p>輸入檔案位置字串，須為可寫入之檔案路徑，目標須不存在或為一般檔案(資料夾、連結與特殊項目不收)</p></td>
         </tr>
 
     
@@ -1900,7 +2158,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入數據格式字串，可選ltdt或mat，預設ltdt</p></td>
+            <td class="description last"><p>輸入數據格式字串，可選ltdt或mat，非預期之輸入視為未給，預設ltdt</p></td>
         </tr>
 
     
@@ -2020,7 +2278,125 @@
                 </td>
             
 
-            <td class="description last"><p>輸入是否添加開頭BOM符號，預設true</p></td>
+            <td class="description last"><p>輸入是否添加開頭BOM符號，須為布林值，其他輸入(含null)視為未給，預設true</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入診斷輸出函式，格式為(label, safe, detail)=&gt;{}，給予時寫入失敗之原錯誤交給它，預設不輸出</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>logDetail</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入失敗時是否於console輸出遮罩後之原錯誤，須為true才生效(opt.funLog已給時不作用)，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於選項非預期而改用預設時(mode、bom非預期)輸出警告，須為true才生效，opt.funLog已給時以(警告訊息, 資訊物件)交給它，否則console.warn，預設false</p></td>
         </tr>
 
     
@@ -2053,7 +2429,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve回傳成功訊息'finish'，reject回傳錯誤訊息字串(data無效時為固定訊息，如'invalid data: must be an array'、'invalid data[2]: must be an array'、'invalid ltdt[1]: must be an object'、'invalid keys: must be an array'、'invalid data: must be an array of non-empty rows'、'invalid data: must be a readable array'(讀取data時拋錯)、'can not convert data to csv')</p>
+    <p>回傳Promise，resolve回傳成功訊息'finish'，reject回傳Error(訊息如'invalid fp: must be a non-empty string'、'invalid fp: must be a file or not exist'、'invalid data: must be an array'、'invalid data[2]: must be an array'、'invalid ltdt[1]: must be an object'、'invalid keys: must be an array'、'invalid data: must be an array of non-empty rows'、'invalid data: must be a readable array'(讀取data時拋錯)、'can not convert data to csv'、'can not write file'、'can not replace target file')</p>
 </div>
 
 
@@ -2095,7 +2471,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:05:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 19:21:13 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

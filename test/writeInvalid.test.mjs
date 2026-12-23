@@ -64,12 +64,12 @@ describe('writeInvalid', function() {
         return r
     }
 
-    //斷言: reject、值為指定之固定字串、未開檔、既有檔位元組不變
+    //斷言: reject、值為指定固定訊息之Error、未開檔、既有檔位元組不變
     let chkRejectKeep = async (label, data, opt, msg) => {
         let r = await call(data, opt)
         assert.ok(r.ok === false, `${label}: 應reject, 實際resolve`)
-        assert.ok(typeof r.e === 'string', `${label}: reject值應為字串`)
-        assert.ok(r.e === msg, `${label}: reject訊息不符, 期望[${msg}], 實際[${r.e}]`)
+        assert.ok(r.e instanceof Error, `${label}: reject值應為Error`)
+        assert.ok(r.e.message === msg, `${label}: reject訊息不符, 期望[${msg}], 實際[${r.e.message}]`)
         assert.ok(r.nOpen === 0, `${label}: 不得開檔, 實際開檔${r.nOpen}次`)
         await new Promise((resolve) => setTimeout(resolve, 20)) //稍候再讀: 若誤開檔, 其截斷為非同步
         let after = fs.readFileSync(r.fp)
@@ -177,9 +177,9 @@ describe('writeInvalid', function() {
 
     })
 
-    it('列取值拋錯: 後批內者reject(固定訊息)且不懸置、檔案控制代碼已釋放', async function() {
+    it('列取值拋錯: 後批內者reject(固定訊息)、既有檔原樣保留、無暫存檔殘留且不懸置', async function() {
 
-        //spec: 寫入中途失敗時reject固定訊息; 寫入中途失敗留下半檔屬已知限制(不斷言檔案內容)
+        //spec: 寫入中途失敗時reject固定訊息, 目標檔維持原內容, 本次之暫存檔須刪除
         let big = 'x'.repeat(1200000)
         let arm = { on: true }
         let fp = `${dir}/f${n++}.csv`
@@ -199,18 +199,15 @@ describe('writeInvalid', function() {
             fs.createWriteStream = orig
         }
         assert.ok(r.ok === false, '應reject')
-        assert.ok(r.e === 'can not convert data to csv', `訊息不符: ${r.e}`)
+        assert.ok(r.e instanceof Error && r.e.message === 'can not convert data to csv', `訊息不符: ${r.e}`)
         assert.ok(!String(r.e).includes('boom-secret-value'), '訊息不得含原錯誤文字')
 
-        //已destroy: 等串流close後可刪檔(Windows下檔案控制代碼未釋放會EBUSY/EPERM)
-        assert.ok(wsx !== null && wsx.destroyed, '前提: 已開檔且其後被destroy')
-        if (!wsx.closed) {
-            await new Promise((resolve) => {
-                wsx.once('close', resolve)
-            })
-        }
-        fs.unlinkSync(fp)
-        assert.ok(!fs.existsSync(fp))
+        //回傳時串流已關閉(控制代碼已釋放), 且第1批已寫出過(確實走到寫入中途)
+        assert.ok(wsx !== null && wsx.destroyed && wsx.closed, '前提: 已開檔且回傳前已關閉')
+        assert.ok(wsx.writableEnded === false, '失敗時中止串流, 不照常收尾')
+        assert.ok(wsx.bytesWritten > 1000000, `前提: 第1批已寫出, 實際${wsx.bytesWritten}`)
+        assert.ok(fs.readFileSync(fp).equals(Buffer.from(ORIG)), '既有檔應原樣保留')
+        assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], '不得遺留暫存檔')
 
     })
 
@@ -228,9 +225,9 @@ describe('writeInvalid', function() {
 
     })
 
-    it('opt之keys取值拋錯: 不被誤報為data不可讀(沿用原錯誤)、不開檔且既有檔保留', async function() {
+    it('opt之keys取值拋錯: 不被誤報為data不可讀(固定訊息, 不含原錯誤文字)、不開檔且既有檔保留', async function() {
 
-        //spec: 固定訊息'invalid data: must be a readable array'僅指data之讀取失敗; opt之讀取錯誤不在data檢查範圍, 比照opt.mode、opt.bom之取值直接reject
+        //spec: keys決定輸出欄位, 讀不到即拒(不得靜默改取全部欄位); 訊息為固定詞彙, 'invalid data: must be a readable array'僅指data之讀取失敗
         let opt = {}
         Object.defineProperty(opt, 'keys', {
             enumerable: true,
@@ -240,10 +237,21 @@ describe('writeInvalid', function() {
         })
         let r = await call([{ a: 1 }], opt)
         assert.ok(r.ok === false, '應reject')
-        assert.ok(r.e !== 'invalid data: must be a readable array', '不得誤報為data不可讀')
-        assert.ok(r.e instanceof Error && r.e.message === 'opt-boom', '應為opt之原錯誤')
+        assert.ok(r.e instanceof Error && r.e.message === 'invalid opt.keys: must be an array', `訊息不符: ${r.e}`)
+        assert.ok(!r.e.message.includes('opt-boom'), '不得含原錯誤文字')
         assert.ok(r.nOpen === 0, '不得開檔')
         assert.ok(fs.readFileSync(r.fp).equals(Buffer.from(ORIG)), '既有檔應原樣保留')
+
+    })
+
+    it('opt之kphead取值拋錯: 固定訊息指出kphead、不開檔且既有檔保留', async function() {
+
+        let opt = {
+            get kphead() {
+                throw new Error('opt-boom')
+            },
+        }
+        await chkRejectKeep('kphead getter拋錯', [{ a: 1 }], opt, 'invalid opt.kphead: must be an object')
 
     })
 

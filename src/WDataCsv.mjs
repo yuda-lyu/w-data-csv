@@ -1,15 +1,21 @@
 import { Readable, Writable } from 'stream'
 import { pipeline } from 'stream/promises'
 import fs from 'fs'
+import path from 'path'
 import csvParse from 'csv-parser'
 import stripBom from 'strip-bom-stream'
 import get from 'lodash-es/get.js'
+import chkPath from 'wsemi/src/chkPath.mjs'
+import fsChkFileTarget from 'wsemi/src/fsChkFileTarget.mjs'
+import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
-import haskey from 'wsemi/src/haskey.mjs'
+import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
+import getDiag from 'wsemi/src/getDiag.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import pickDiagOpt from 'wsemi/src/pickDiagOpt.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
-import genPm from 'wsemi/src/genPm.mjs'
 import ltdtkeysheads2mat from 'wsemi/src/ltdtkeysheads2mat.mjs'
 import getCsvStrFromData from 'wsemi/src/getCsvStrFromData.mjs'
 
@@ -22,20 +28,103 @@ let ksOptCsvParse = [
 ]
 
 
-//genOptCsvParse, 自opt取出csv-parser可用選項, 未給者不傳入以維持csv-parser之預設
-let genOptCsvParse = (opt) => {
+//isByteChar, 是否為單一位元組之單字元字串: csv-parser僅取首個byte, 多字元或多位元組字元會被靜默截成首byte
+let isByteChar = (v) => typeof v === 'string' && v.length === 1 && v.charCodeAt(0) < 0x80
+
+
+//isBoolean, isFunction
+let isBoolean = (v) => typeof v === 'boolean'
+let isFunction = (v) => typeof v === 'function'
+
+
+//isAny, 任何已給之值皆收(型別由其後之處理判定), 供只需「opt非一般物件或讀取拋錯即拒」之鍵使用
+let isAny = () => true
+
+
+//isHeaderItem, headers陣列之元素: 欄名字串、null(丟棄該欄)、undefined(以_i為欄名)、有限數字(以其文字為欄名)
+let isHeaderItem = (v) => v === undefined || v === null || typeof v === 'string' || Number.isFinite(v)
+
+
+//kpCheckOptCsvParse, 透傳鍵(整數類與headers以外者)之[檢測函式, 種類描述]
+//quote給''為關閉引號; escape給''或false等同未給(逃逸字元同quote)
+let kpCheckOptCsvParse = {
+    skipComments: [(v) => isBoolean(v) || (isstr(v) && [...v].length === 1), 'a boolean or a single character'],
+    separator: [isByteChar, 'a single-byte character'],
+    quote: [(v) => v === '' || isByteChar(v), `a single-byte character or ''`],
+    escape: [(v) => v === '' || v === false || isByteChar(v), `a single-byte character, '' or false`],
+    newline: [isByteChar, 'a single-byte character'],
+    strict: [isBoolean, 'a boolean'],
+    mapHeaders: [isFunction, 'a function'],
+    mapValues: [isFunction, 'a function'],
+}
+
+
+//readHeaders, headers須為布林或欄名陣列; 於檢測時先複製並檢測複本, 其後只用該複本(檢測之值即使用之值)
+let readHeaders = (rd) => {
+    let r
+    rd.strict('headers', undefined, (v) => {
+        if (isBoolean(v)) {
+            r = v
+            return true
+        }
+        if (!isarr(v)) {
+            return false
+        }
+        let c = []
+        for (let i = 0; i < v.length; i++) {
+            c.push(v[i])
+        }
+        r = c
+        return c.every(isHeaderItem)
+    }, 'false or an array of column names')
+    return r
+}
+
+
+//readOptCsvParse, 讀一個透傳鍵: 未給回undefined, 給了而型別不合即拋錯, 讀取拋錯者視為未給(debug時警告)
+let readOptCsvParse = (rd, k) => {
+    if (rd.status(k) === 'unreadable') {
+        return rd(k, undefined, isAny, 'a readable value')
+    }
+    if (k === 'headers') {
+        return readHeaders(rd)
+    }
+    if (k === 'skipLines') {
+        return rd.strictInt(k, undefined, { min: 0 }, 'a non-negative integer')
+    }
+    if (k === 'maxRowBytes') {
+        return rd.strictInt(k, undefined, { min: 1 }, 'a positive integer')
+    }
+    let [check, desc] = kpCheckOptCsvParse[k]
+    return rd.strict(k, undefined, check, desc)
+}
+
+
+//throwTruthy, 包裝使用端回呼: 拋出假值(null、undefined、0、''、false)時改拋Error; Node串流將假值之拋錯視為無錯誤, 末列走_flush者promise永不結束
+let throwTruthy = (f) => (arg) => {
+    try {
+        return f(arg)
+    }
+    catch (err) {
+        throw err || new Error('callback threw a falsy value')
+    }
+}
+
+
+//genOptCsvParse, 自opt取出csv-parser可用選項, 給了而型別不合即拋錯(決定如何切欄, 取預設會靜默得到錯誤之資料)
+//只讀一般物件之自有屬性; 未給(undefined、null)與讀取拋錯之鍵不傳入, 以維持csv-parser之預設(明給undefined不得蓋掉其預設)
+let genOptCsvParse = (tag, opt) => {
+    let rd = getOptReader(tag, opt)
 
     //mode
-    let mode = get(opt, 'mode')
-    if (mode !== 'ltdt' && mode !== 'mat') {
-        mode = 'ltdt'
-    }
+    let mode = rd.enum('mode', 'ltdt', ['ltdt', 'mat'])
 
-    //透傳
-    let o = {}
+    //透傳, 以無原型物件傳入, 使csv-parser讀不到繼承鍵(其以(opts||{}).escape讀escape)
+    let o = Object.create(null)
     for (let k of ksOptCsvParse) {
-        if (haskey(opt, k)) {
-            o[k] = opt[k]
+        let v = readOptCsvParse(rd, k)
+        if (v !== undefined) {
+            o[k] = v
         }
     }
 
@@ -50,16 +139,83 @@ let genOptCsvParse = (opt) => {
         o.headers = false
     }
 
+    //使用端回呼
+    if (o.mapHeaders) {
+        o.mapHeaders = throwTruthy(o.mapHeaders)
+    }
+    if (o.mapValues) {
+        o.mapValues = throwTruthy(o.mapValues)
+    }
+
     return { mode, optCsvParse: o }
 }
 
 
-//getRows, 以pipeline串接各段stream, 使來源與中段stream之錯誤皆能被捕獲
-let getRows = async (rs, opt) => {
+//readCode, 取原錯誤之系統錯誤碼(大寫字母、數字與底線), 無或讀不到回''
+let readCode = (err) => {
+    try {
+        let c = get(err, 'code')
+        return isstr(c) && /^[A-Z][A-Z0-9_]*$/.test(c) ? c : ''
+    }
+    catch (e) {
+        return ''
+    }
+}
 
-    let { mode, optCsvParse } = genOptCsvParse(opt)
+
+//toError, 固定詞彙之Error(不含輸入值與路徑), 原錯誤帶系統錯誤碼者保留code
+let toError = (msg, err) => {
+    let e = new Error(msg)
+    let code = readCode(err)
+    if (code !== '') {
+        e.code = code
+    }
+    return e
+}
+
+
+//diagFail, 原錯誤僅於使用端要求(opt.funLog為函數或opt.logDetail為true)時經getDiag輸出, 否則靜默
+let diagFail = (opt, label, err) => {
+    let o = pickDiagOpt(opt)
+    if (o.funLog === null && !o.logDetail) {
+        return
+    }
+    let diag = getDiag(o)
+    diag(label, diag.brief(err), () => err)
+}
+
+
+//msgsCsvParser, csv-parser自身之固定訊息(不含輸入值), 原樣沿用; 其餘(含使用端回呼所拋者)一律改為固定詞彙
+let msgsCsvParser = ['Row length does not match headers', 'Row exceeds the maximum size']
+
+
+//toErrorParse, 解析階段失敗之對外錯誤
+let toErrorParse = (err) => {
+    let msg = ''
+    try {
+        msg = get(err, 'message')
+    }
+    catch (e) {}
+    return toError(msgsCsvParser.includes(msg) ? msg : 'can not parse csv', err)
+}
+
+
+//getRows, 以pipeline串接各段stream, 使來源與中段stream之錯誤皆能被捕獲; 錯誤起自來源stream者另以onErrSource告知
+let getRows = async (rs, { mode, optCsvParse }, onErrSource = () => {}) => {
 
     let res = []
+    let parser = csvParse(optCsvParse)
+
+    //pipeline任一段失敗時會以同一錯誤destroy其餘段, 來源stream亦發error, 故僅解析段未先出錯者才是來源自身之錯誤
+    let errParser = false
+    parser.once('error', () => {
+        errParser = true
+    })
+    rs.once('error', (err) => {
+        if (!errParser) {
+            onErrSource(err)
+        }
+    })
 
     let ws = new Writable({
         objectMode: true,
@@ -73,7 +229,7 @@ let getRows = async (rs, opt) => {
         },
     })
 
-    await pipeline(rs, stripBom(), csvParse(optCsvParse), ws)
+    await pipeline(rs, stripBom(), parser, ws)
 
     return res
 }
@@ -82,21 +238,28 @@ let getRows = async (rs, opt) => {
 /**
  * 解析CSV字串
  *
+ * opt須為一般物件且只讀其自有屬性。下列透傳鍵決定資料如何切欄：未給(undefined、null)與讀取拋錯之鍵維持csv-parser之預設；給了而型別不合者reject(訊息為'invalid opt.<鍵名>: must be <種類>'，不含傳入之值)；opt非一般物件(陣列、字串、類別實例、Object.create(自訂原型)等)或不可讀者reject('invalid opt: must be a readable object')。
+ *
+ * 失敗一律reject Error，訊息為固定詞彙，不含輸入值；不寫console。
+ *
  * @param {String} inp 輸入CSV字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.mode='ltdt'] 輸入回傳數據格式字串，可選ltdt(各數據列為物件)或mat(各數據列為陣列)，預設ltdt
- * @param {Boolean|Array} [opt.headers] 輸入標頭設定，給false代表無標頭列，給陣列代表無標頭列且以此陣列為欄名，不給則取第1列為標頭。因csv-parser於給true時會使各列成為_0,_1等溢出鍵之壞數據，故給true時視為不給。另mode為mat時本設定固定為false
- * @param {Number} [opt.skipLines] 輸入解析前跳過列數整數。因csv-parser之註解列不計入行號，故與skipComments併用時計數基準會位移，兩者不建議同時使用
- * @param {Boolean|String} [opt.skipComments] 輸入忽略註解列設定，給true代表跳過#開頭之列，給字串代表以該字元為註解符
- * @param {String} [opt.separator] 輸入欄位分隔字元，因csv-parser僅取首個byte，故須為單字元
- * @param {String} [opt.quote] 輸入引號字元，因csv-parser僅取首個byte，故須為單字元
- * @param {String} [opt.escape] 輸入逃逸字元，因csv-parser僅取首個byte，故須為單字元
- * @param {String} [opt.newline] 輸入行尾字元，因csv-parser僅取首個byte，故須為單字元
+ * @param {String} [opt.mode='ltdt'] 輸入回傳數據格式字串，可選ltdt(各數據列為物件)或mat(各數據列為陣列)，非預期之輸入視為未給，預設ltdt
+ * @param {Boolean|Array} [opt.headers] 輸入標頭設定，給false代表無標頭列，給陣列代表無標頭列且以此陣列為欄名(元素可為字串、有限數字、null(丟棄該欄)、undefined(以_i為欄名))，不給則取第1列為標頭。因csv-parser於給true時會使各列成為_0,_1等溢出鍵之壞數據，故給true時視為不給。另mode為mat時本設定固定為false
+ * @param {Integer|String} [opt.skipLines] 輸入解析前跳過列數之非負整數(數字字串亦可)。因csv-parser之註解列不計入行號，故與skipComments併用時計數基準會位移，兩者不建議同時使用
+ * @param {Boolean|String} [opt.skipComments] 輸入忽略註解列設定，給true代表跳過#開頭之列，給單一字元代表以該字元為註解符。因csv-parser僅比對首個byte，註解符宜用單位元組字元
+ * @param {String} [opt.separator] 輸入欄位分隔字元，須為單一位元組之單字元字串
+ * @param {String} [opt.quote] 輸入引號字元，須為單一位元組之單字元字串，給''代表關閉引號處理
+ * @param {String|Boolean} [opt.escape] 輸入逃逸字元，須為單一位元組之單字元字串，給''或false代表同quote
+ * @param {String} [opt.newline] 輸入行尾字元，須為單一位元組之單字元字串
  * @param {Boolean} [opt.strict] 輸入各列欄數是否須與標頭數相符布林值。因csv-parser於headers為false時會強制關閉本設定，故mode為mat時本設定無效
  * @param {Function} [opt.mapHeaders] 輸入標頭轉換函式。因csv-parser僅於解析標頭列時呼叫，故mode為mat時不會被呼叫。另回傳null時該欄將被整欄丟棄
  * @param {Function} [opt.mapValues] 輸入欄值轉換函式。mode為mat時其header參數恆為undefined
- * @param {Number} [opt.maxRowBytes] 輸入單列位元組數上限整數
- * @return {Promise} 回傳Promise，resolve回傳ltdt(各數據列為物件陣列)或mat(二維陣列)，reject回傳錯誤訊息
+ * @param {Integer|String} [opt.maxRowBytes] 輸入單列位元組數上限之正整數(數字字串亦可)
+ * @param {Function} [opt.funLog] 輸入診斷輸出函式，格式為(label, safe, detail)=>{}，給予時解析失敗之原錯誤交給它，預設不輸出
+ * @param {Boolean} [opt.logDetail=false] 輸入失敗時是否於console輸出遮罩後之原錯誤，須為true才生效(opt.funLog已給時不作用)，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否於選項非預期而改用預設時(mode非預期、解析選項讀取拋錯)輸出警告，須為true才生效，opt.funLog已給時以(警告訊息, 資訊物件)交給它，否則console.warn，預設false
+ * @return {Promise} 回傳Promise，resolve回傳ltdt(各數據列為物件陣列)或mat(二維陣列)，reject回傳Error，訊息如'invalid inp: must be a non-empty string'、'invalid opt.separator: must be a single-byte character'、'Row length does not match headers'、'Row exceeds the maximum size'、'can not parse csv'
  * @example
  *
  * import wdc from './src/WDataCsv.mjs'
@@ -128,13 +291,15 @@ async function parseCsv(inp, opt = {}) {
 
     //check
     if (!isestr(inp)) {
-        return Promise.reject(`inp is not an effective string`)
+        throw new Error('invalid inp: must be a non-empty string')
     }
 
-    return getRows(Readable.from([inp]), opt)
+    let o = genOptCsvParse('w-data-csv parseCsv', opt)
+
+    return getRows(Readable.from([inp]), o)
         .catch((err) => {
-            console.log(err)
-            return Promise.reject(err)
+            diagFail(opt, 'w-data-csv parseCsv failed', err)
+            return Promise.reject(toErrorParse(err))
         })
 }
 
@@ -142,21 +307,26 @@ async function parseCsv(inp, opt = {}) {
 /**
  * 讀取CSV檔，自動清除BOM
  *
+ * fp須為一般檔案(連結、資料夾與特殊項目不收)。opt之處理同parseCsv。失敗一律reject Error，訊息為固定詞彙，不含輸入值與路徑；檔案系統之原錯誤碼保留於err.code。不寫console。
+ *
  * @param {String} fp 輸入檔案位置字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.mode='ltdt'] 輸入回傳數據格式字串，可選ltdt(各數據列為物件)或mat(各數據列為陣列)，預設ltdt
- * @param {Boolean|Array} [opt.headers] 輸入標頭設定，給false代表無標頭列，給陣列代表無標頭列且以此陣列為欄名，不給則取第1列為標頭。因csv-parser於給true時會使各列成為_0,_1等溢出鍵之壞數據，故給true時視為不給。另mode為mat時本設定固定為false
- * @param {Number} [opt.skipLines] 輸入解析前跳過列數整數。因csv-parser之註解列不計入行號，故與skipComments併用時計數基準會位移，兩者不建議同時使用
- * @param {Boolean|String} [opt.skipComments] 輸入忽略註解列設定，給true代表跳過#開頭之列，給字串代表以該字元為註解符
- * @param {String} [opt.separator] 輸入欄位分隔字元，因csv-parser僅取首個byte，故須為單字元
- * @param {String} [opt.quote] 輸入引號字元，因csv-parser僅取首個byte，故須為單字元
- * @param {String} [opt.escape] 輸入逃逸字元，因csv-parser僅取首個byte，故須為單字元
- * @param {String} [opt.newline] 輸入行尾字元，因csv-parser僅取首個byte，故須為單字元
+ * @param {String} [opt.mode='ltdt'] 輸入回傳數據格式字串，可選ltdt(各數據列為物件)或mat(各數據列為陣列)，非預期之輸入視為未給，預設ltdt
+ * @param {Boolean|Array} [opt.headers] 輸入標頭設定，給false代表無標頭列，給陣列代表無標頭列且以此陣列為欄名(元素可為字串、有限數字、null(丟棄該欄)、undefined(以_i為欄名))，不給則取第1列為標頭。因csv-parser於給true時會使各列成為_0,_1等溢出鍵之壞數據，故給true時視為不給。另mode為mat時本設定固定為false
+ * @param {Integer|String} [opt.skipLines] 輸入解析前跳過列數之非負整數(數字字串亦可)。因csv-parser之註解列不計入行號，故與skipComments併用時計數基準會位移，兩者不建議同時使用
+ * @param {Boolean|String} [opt.skipComments] 輸入忽略註解列設定，給true代表跳過#開頭之列，給單一字元代表以該字元為註解符。因csv-parser僅比對首個byte，註解符宜用單位元組字元
+ * @param {String} [opt.separator] 輸入欄位分隔字元，須為單一位元組之單字元字串
+ * @param {String} [opt.quote] 輸入引號字元，須為單一位元組之單字元字串，給''代表關閉引號處理
+ * @param {String|Boolean} [opt.escape] 輸入逃逸字元，須為單一位元組之單字元字串，給''或false代表同quote
+ * @param {String} [opt.newline] 輸入行尾字元，須為單一位元組之單字元字串
  * @param {Boolean} [opt.strict] 輸入各列欄數是否須與標頭數相符布林值。因csv-parser於headers為false時會強制關閉本設定，故mode為mat時本設定無效
  * @param {Function} [opt.mapHeaders] 輸入標頭轉換函式。因csv-parser僅於解析標頭列時呼叫，故mode為mat時不會被呼叫。另回傳null時該欄將被整欄丟棄
  * @param {Function} [opt.mapValues] 輸入欄值轉換函式。mode為mat時其header參數恆為undefined
- * @param {Number} [opt.maxRowBytes] 輸入單列位元組數上限整數
- * @return {Promise} 回傳Promise，resolve回傳ltdt(各數據列為物件陣列)或mat(二維陣列)，reject回傳錯誤訊息
+ * @param {Integer|String} [opt.maxRowBytes] 輸入單列位元組數上限之正整數(數字字串亦可)
+ * @param {Function} [opt.funLog] 輸入診斷輸出函式，格式為(label, safe, detail)=>{}，給予時讀取或解析失敗之原錯誤交給它，預設不輸出
+ * @param {Boolean} [opt.logDetail=false] 輸入失敗時是否於console輸出遮罩後之原錯誤，須為true才生效(opt.funLog已給時不作用)，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否於選項非預期而改用預設時(mode非預期、解析選項讀取拋錯)輸出警告，須為true才生效，opt.funLog已給時以(警告訊息, 資訊物件)交給它，否則console.warn，預設false
+ * @return {Promise} 回傳Promise，resolve回傳ltdt(各數據列為物件陣列)或mat(二維陣列)，reject回傳Error，訊息如'invalid fp: must be a non-empty string'、'invalid fp: must be an existing file'、'can not read file'、'can not parse csv'及opt之'invalid opt.…'
  * @example
  *
  * import wdc from './src/WDataCsv.mjs'
@@ -184,15 +354,28 @@ async function parseCsv(inp, opt = {}) {
  */
 async function readCsv(fp, opt = {}) {
 
-    //check
+    //check, 路徑無效與檔案不存在分為兩種訊息
+    let msg = chkPath(fp, 'fp')
+    if (msg !== '') {
+        throw new Error(msg)
+    }
     if (!fsIsFile(fp)) {
-        return Promise.reject(`fp[${fp}] is not exist`)
+        throw new Error('invalid fp: must be an existing file')
     }
 
-    return getRows(fs.createReadStream(fp), opt)
+    //opt先於開檔判定, 無效者不開串流
+    let o = genOptCsvParse('w-data-csv readCsv', opt)
+
+    //errRs, 來源檔案串流自身之錯誤, 與解析錯誤分開回報
+    let rs = fs.createReadStream(fp)
+    let errRs = null
+
+    return getRows(rs, o, (err) => {
+        errRs = err
+    })
         .catch((err) => {
-            console.log(err)
-            return Promise.reject(err)
+            diagFail(opt, 'w-data-csv readCsv failed', err)
+            return Promise.reject(errRs !== null ? toError('can not read file', errRs) : toErrorParse(err))
         })
 }
 
@@ -281,23 +464,180 @@ let getMat = (data, mode, keys, kphead) => {
 }
 
 
+//msgFpKind, 目標為資料夾、連結或特殊項目
+let msgFpKind = 'invalid fp: must be a file or not exist'
+
+
+//isOtherKind, 目標目前是否為資料夾、連結或特殊項目(lstat, 不跟進連結)
+let isOtherKind = (fp) => ['folder', 'link', 'other'].includes(fsGetEntryKind(fp).success)
+
+
+//chkFpTarget, 開檔前判定寫入目標, 可寫入回''; fsChkFileTarget放行指向一般檔之連結, 改名取代會換掉連結本身, 故另以不跟進連結之種類拒收
+let chkFpTarget = (fp) => {
+    let msg = fsChkFileTarget(fp)
+    if (msg === '' && isOtherKind(fp)) {
+        msg = msgFpKind
+    }
+    return msg
+}
+
+
+//ksBusyCode, 占用類錯誤碼: Windows下目標檔被他行程開著時, 改名與刪除暫時失敗
+let ksBusyCode = ['EPERM', 'EBUSY', 'EACCES']
+
+
+//retryBusy, 執行op, 遇占用類錯誤重試至多3次, 第n次重試前非阻塞等待50*n毫秒(次數與間隔同wsemi之fsWriteTextAtomic); 其餘錯誤或重試用盡即拋錯
+let retryBusy = async (op) => {
+    for (let n = 0; ; n++) {
+        try {
+            return await op()
+        }
+        catch (err) {
+            if (n >= 3 || !ksBusyCode.includes(readCode(err))) {
+                throw err
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50 * (n + 1)))
+        }
+    }
+}
+
+
+//removeTmp, 刪除本次之暫存檔, 不存在視為已刪; 刪不掉只經診斷出口回報, 不蓋掉原失敗
+let removeTmp = async (tmp, opt) => {
+    try {
+        await retryBusy(() => fs.promises.unlink(tmp))
+    }
+    catch (err) {
+        if (readCode(err) !== 'ENOENT') {
+            diagFail(opt, 'w-data-csv writeCsv can not remove temporary file', err)
+        }
+    }
+}
+
+
+//writeTmp, 以串流寫出暫存檔(排他建立): 分批編碼後逐段write, 撞backpressure時等drain, 避免在記憶體組出整段CSV字串撞V8 MAX_STRING_LENGTH(~512MB)
+//全部寫完且串流關閉後才回傳; 任何失敗清除暫存檔並拋固定訊息之Error
+let writeTmp = async (tmp, mat, b, bom, opt) => {
+    let ws = fs.createWriteStream(tmp, { encoding: 'utf8', flags: 'wx' })
+    let errWs = null
+    ws.on('error', (err) => {
+        errWs = err
+    })
+    let closed = new Promise((resolve) => ws.once('close', resolve))
+
+    //put, 寫入一段, 撞backpressure時等drain; 等候中串流出錯(drain不會再來)亦結束等候並移除監聽器, 由呼叫端依ws.destroyed收尾
+    //(串流出錯時會先destroy再發error, 故其後ws.destroyed為真; 首次write之後, 每次write前皆先檢查ws.destroyed, 不對已出錯之串流等候)
+    let put = async (c) => {
+        if (ws.write(c)) {
+            return
+        }
+        await new Promise((resolve) => {
+            let done = () => {
+                ws.off('drain', done)
+                ws.off('error', done)
+                resolve()
+            }
+            ws.on('drain', done)
+            ws.on('error', done)
+        })
+    }
+
+    //msgData, 後批內容無法編碼之固定訊息
+    let msgData = ''
+    try {
+
+        //BOM
+        if (bom) {
+            await put('\u{FEFF}')
+        }
+
+        //各批
+        while (b && !ws.destroyed) {
+            await put(b.c)
+            if (ws.destroyed) {
+                break
+            }
+            b = b.j < mat.length ? getBatch(mat, b.j) : null
+            if (b && b.error) {
+                msgData = b.error
+                ws.destroy()
+                break
+            }
+        }
+
+        if (!ws.destroyed) {
+            ws.end()
+        }
+
+    }
+    catch (err) {
+        errWs = err
+        ws.destroy()
+    }
+    await closed
+
+    //check, 未寫完即關閉者亦視為失敗
+    let e = null
+    if (msgData !== '') {
+        e = new Error(msgData)
+    }
+    else if (errWs !== null || !ws.writableFinished) {
+        diagFail(opt, 'w-data-csv writeCsv failed', errWs)
+        e = toError('can not write file', errWs)
+    }
+    if (e !== null) {
+        //暫存檔非本次建立(排他建立遇同名)者不刪
+        if (e.code !== 'EEXIST') {
+            await removeTmp(tmp, opt)
+        }
+        throw e
+    }
+}
+
+
+//replaceTarget, 以暫存檔改名取代目標; 每次嘗試前重判目標種類(寫入期間被換成資料夾或連結者不取代), 失敗時清除暫存檔
+let replaceTarget = async (tmp, fp, opt) => {
+    try {
+        await retryBusy(async () => {
+            if (isOtherKind(fp)) {
+                throw new Error(msgFpKind)
+            }
+            await fs.promises.rename(tmp, fp)
+        })
+    }
+    catch (err) {
+        await removeTmp(tmp, opt)
+        if (get(err, 'message') === msgFpKind) {
+            throw err
+        }
+        diagFail(opt, 'w-data-csv writeCsv failed', err)
+        throw toError('can not replace target file', err)
+    }
+}
+
+
 /**
  * 輸出數據至CSV檔案
  *
  * 格之編碼由wsemi之getCsvStrFromData負責，分批編碼後以串流逐段寫入(單批字串遠低於V8字串上限，撞backpressure時等drain)，本函數不另訂引號規則。分欄符號為逗號、分列符號為\r\n。字串格以雙引號包住，格內之雙引號寫為兩個雙引號(RFC 4180)，格內之換行(\r\n、\r、\n)移除；布林值為true、false，數值依原值轉字串，皆不加引號；其他型別之格依cstr轉字串(mat模式下，null、undefined、一般物件、陣列、Date、函式、NaN為空欄，String包裝物件、Symbol轉出其文字)，轉出之文字含逗號、雙引號或換行者(如new String('a,b')、Symbol('a,b'))比照字串格處理。mode為ltdt時，各格先由wsemi之ltdtkeysheads2mat轉為mat之格(null為字串null、undefined為空字串、Date為ISO字串、物件與陣列為JSON字串、布林為字串true或false、數值維持數值)，再依上述規則編碼，故ltdt模式下之null、Date、物件不是空欄。各列之格僅讀取一次(估算批界與編碼用同一份讀出之值)。
  *
- * data於開檔前檢查，無效時以固定訊息reject(字串)、不開檔，既有檔原樣保留(不被截斷)。data須為陣列；mode為mat時各列須為陣列，mode為ltdt時各列須為物件(欄位由opt.keys指定，未指定則取各列之鍵)；僅含單一空列之data(如[[]])亦無效。空陣列[]為合法資料，寫出只含BOM之檔(bom為false時為空檔)。
+ * fp與data於開檔前檢查，無效時reject、不開檔，既有檔原樣保留。data須為陣列；mode為mat時各列須為陣列，mode為ltdt時各列須為物件(欄位由opt.keys指定，未指定則取各列之鍵)；僅含單一空列之data(如[[]])亦無效。空陣列[]為合法資料，寫出只含BOM之檔(bom為false時為空檔)。
  *
- * 已知限制：開檔後才發生之失敗(如磁碟空間不足、其後批之列取值拋錯)會reject，但檔案已被開啟截斷，留下寫到一半之檔。
+ * 原子寫入：內容先寫到與目標同資料夾之暫存檔(檔名為「目標檔名.pid.亂數.tmp」)，全部寫完並關閉後才改名取代目標。任何失敗(取值拋錯、磁碟空間不足、改名失敗)皆刪除暫存檔、目標維持原內容並reject。改名遇占用類錯誤(EPERM、EBUSY、EACCES，例如目標被他行程開著)重試3次(間隔50、100、150毫秒)，用盡即reject，不退回就地覆寫。上層資料夾不存在時reject(不建立)。同一目標同時多次呼叫時，結果為其中一次之完整內容。取代會建立新檔：原檔之權限與屬性不沿用，原檔之其他硬連結仍指向舊內容；行程於寫入中途被終止時可能留下暫存檔。
  *
- * @param {String} fp 輸入檔案位置字串
+ * 失敗一律reject Error，訊息為固定詞彙，不含輸入值與路徑；檔案系統之原錯誤碼保留於err.code。不寫console。
+ *
+ * @param {String} fp 輸入檔案位置字串，須為可寫入之檔案路徑，目標須不存在或為一般檔案(資料夾、連結與特殊項目不收)
  * @param {Array} data 輸入數據陣列，為mat(二維陣列)或ltdt(物件陣列)格式，無效時reject且不動既有檔
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.mode='ltdt'] 輸入數據格式字串，可選ltdt或mat，預設ltdt
+ * @param {String} [opt.mode='ltdt'] 輸入數據格式字串，可選ltdt或mat，非預期之輸入視為未給，預設ltdt
  * @param {Array} [opt.keys=[]] 輸入指定欲輸出鍵值陣列，預設[]
  * @param {Object} [opt.kphead={}] 輸入指定鍵值轉換物件，預設{}
- * @param {Boolean} [opt.bom=true] 輸入是否添加開頭BOM符號，預設true
- * @return {Promise} 回傳Promise，resolve回傳成功訊息'finish'，reject回傳錯誤訊息字串(data無效時為固定訊息，如'invalid data: must be an array'、'invalid data[2]: must be an array'、'invalid ltdt[1]: must be an object'、'invalid keys: must be an array'、'invalid data: must be an array of non-empty rows'、'invalid data: must be a readable array'(讀取data時拋錯)、'can not convert data to csv')
+ * @param {Boolean} [opt.bom=true] 輸入是否添加開頭BOM符號，須為布林值，其他輸入(含null)視為未給，預設true
+ * @param {Function} [opt.funLog] 輸入診斷輸出函式，格式為(label, safe, detail)=>{}，給予時寫入失敗之原錯誤交給它，預設不輸出
+ * @param {Boolean} [opt.logDetail=false] 輸入失敗時是否於console輸出遮罩後之原錯誤，須為true才生效(opt.funLog已給時不作用)，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否於選項非預期而改用預設時(mode、bom非預期)輸出警告，須為true才生效，opt.funLog已給時以(警告訊息, 資訊物件)交給它，否則console.warn，預設false
+ * @return {Promise} 回傳Promise，resolve回傳成功訊息'finish'，reject回傳Error(訊息如'invalid fp: must be a non-empty string'、'invalid fp: must be a file or not exist'、'invalid data: must be an array'、'invalid data[2]: must be an array'、'invalid ltdt[1]: must be an object'、'invalid keys: must be an array'、'invalid data: must be an array of non-empty rows'、'invalid data: must be a readable array'(讀取data時拋錯)、'can not convert data to csv'、'can not write file'、'can not replace target file')
  * @example
  *
  * import wdc from './src/WDataCsv.mjs'
@@ -318,21 +658,27 @@ let getMat = (data, mode, keys, kphead) => {
  */
 async function writeCsv(fp, data, opt = {}) {
 
+    //opt
+    let rd = getOptReader('w-data-csv writeCsv', opt)
+
     //mode
-    let mode = get(opt, 'mode')
-    if (mode !== 'ltdt' && mode !== 'mat') {
-        mode = 'ltdt'
-    }
+    let mode = rd.enum('mode', 'ltdt', ['ltdt', 'mat'])
 
     //bom
-    let bom = get(opt, 'bom', true)
+    let bom = rd('bom', true, isBoolean, 'a boolean', 'true')
 
-    //keys, kphead(僅ltdt模式使用), 於try之外讀取, 使其try只涵蓋data之讀取
+    //check, fp於任何讀取資料與開檔前判定
+    let msgFp = chkFpTarget(fp)
+    if (msgFp !== '') {
+        throw new Error(msgFp)
+    }
+
+    //keys, kphead(僅ltdt模式使用), 決定輸出欄位, opt非一般物件或讀取拋錯即拒; 型別由ltdtkeysheads2mat判定
     let keys
     let kphead
     if (mode === 'ltdt') {
-        keys = get(opt, 'keys')
-        kphead = get(opt, 'kphead')
+        keys = rd.strict('keys', undefined, isAny, 'an array')
+        kphead = rd.strict('kphead', undefined, isAny, 'an object')
     }
 
     //getMat, 開檔前檢查data並取得mat, 無效者不開檔(既有檔原樣保留); 讀取data時拋錯者(如取列值之getter)回固定訊息
@@ -344,7 +690,7 @@ async function writeCsv(fp, data, opt = {}) {
         rm = { error: 'invalid data: must be a readable array' }
     }
     if (rm.error) {
-        return Promise.reject(rm.error)
+        throw new Error(rm.error)
     }
     let mat = rm.mat
 
@@ -353,74 +699,18 @@ async function writeCsv(fp, data, opt = {}) {
     if (mat.length > 0) {
         b = getBatch(mat, 0)
         if (b.error) {
-            return Promise.reject(b.error)
+            throw new Error(b.error)
         }
     }
 
-    //stream寫入: 分批編碼後逐段write, 撞backpressure時等drain,
-    //避免在記憶體組出整段CSV字串撞V8 MAX_STRING_LENGTH (~512 MB)
-    let pm = genPm()
-    let ws = fs.createWriteStream(fp, { encoding: 'utf8' })
-    ws.on('error', (err) => {
-        console.log(err)
-        pm.reject(err.toString())
-    })
-    ws.on('finish', () => {
-        pm.resolve('finish')
-    })
+    //暫存檔與目標同資料夾; 相對路徑於此刻解析, 寫入期間工作目錄改變亦不換目標
+    let fpTar = path.isAbsolute(fp) ? fp : path.resolve(fp)
+    let tmp = genTmpFilePath('tmp', { fd: path.dirname(fpTar), prefix: `${path.basename(fpTar)}.` })
 
-    //put, 寫入一段, 撞backpressure時等drain; 等候中串流出錯(drain不會再來)亦結束等候並移除監聽器, 由呼叫端依ws.destroyed收尾
-    //(串流出錯時會先destroy再發error, 故其後ws.destroyed為真; 首次write之後, 每次write前皆先檢查ws.destroyed, 不對已出錯之串流等候)
-    let put = async (c) => {
-        if (ws.write(c)) {
-            return
-        }
-        await new Promise((resolve) => {
-            let done = () => {
-                ws.off('drain', done)
-                ws.off('error', done)
-                resolve()
-            }
-            ws.on('drain', done)
-            ws.on('error', done)
-        })
-    }
+    await writeTmp(tmp, mat, b, bom, opt)
+    await replaceTarget(tmp, fpTar, opt)
 
-    let core = async () => {
-
-        //BOM
-        if (bom) {
-            await put('\u{FEFF}')
-            if (ws.destroyed) {
-                return
-            }
-        }
-
-        //各批
-        while (b) {
-            await put(b.c)
-            if (ws.destroyed) {
-                return
-            }
-            b = b.j < mat.length ? getBatch(mat, b.j) : null
-            if (b && b.error) {
-                ws.destroy()
-                pm.reject(b.error)
-                return
-            }
-        }
-
-        ws.end()
-    }
-
-    core()
-        .catch((err) => {
-            console.log(err)
-            ws.destroy()
-            pm.reject(err.toString())
-        })
-
-    return pm
+    return 'finish'
 }
 
 

@@ -337,21 +337,28 @@ describe('writeBatch', function() {
         //spec: 寫入中串流出錯(如磁碟已滿)須reject, 且內部不得懸置等候已不會來之drain
         let stub = null
         let nWrite = 0
+        let fpTmp = ''
         let orig = fs.createWriteStream
         let origLog = console.log
-        fs.createWriteStream = () => {
+        let nLog = 0
+        fs.writeFileSync(`${dir}/err.csv`, 'ORIGINAL\r\n')
+        fs.createWriteStream = (p) => {
+            fpTmp = p
+            fs.writeFileSync(p, 'partial') //替身串流另建暫存檔, 模擬寫到一半
             stub = new Writable({
                 highWaterMark: 1,
                 write(chunk, enc, cb) {
                     nWrite++
                     setImmediate(() => {
-                        cb(new Error('disk-full'))
+                        cb(Object.assign(new Error('disk-full secret'), { code: 'ENOSPC' }))
                     })
                 },
             })
             return stub
         }
-        console.log = () => {} //寫入錯誤處理會印出原錯誤
+        console.log = () => {
+            nLog++
+        }
         let r
         try {
             r = await wdc.writeCsv(`${dir}/err.csv`, [['a'], ['b'], ['c']], { mode: 'mat' })
@@ -370,7 +377,12 @@ describe('writeBatch', function() {
             console.log = origLog
         }
         assert.ok(r.ok === false, '應reject')
-        assert.ok(typeof r.e === 'string' && r.e.includes('disk-full'), `reject值應為含原因之字串, 實際${r.e}`)
+        assert.ok(r.e instanceof Error, 'reject值應為Error')
+        assert.strict.equal(r.e.message, 'can not write file', '訊息須為固定詞彙')
+        assert.strict.equal(r.e.code, 'ENOSPC', '原系統錯誤碼須保留')
+        assert.strict.equal(nLog, 0, '未要求診斷時不得寫console')
+        assert.strict.equal(fs.existsSync(fpTmp), false, '暫存檔須刪除')
+        assert.strict.equal(fs.readFileSync(`${dir}/err.csv`, 'utf8'), 'ORIGINAL\r\n', '目標須維持原內容')
         assert.strict.equal(nWrite, 1, '出錯後不得再write')
         assert.strict.equal(stub.listenerCount('drain'), 0, '不得遺留drain監聽器')
         assert.strict.equal(stub.listenerCount('error'), 1, '等候用之error監聽器須移除, 僅餘writeCsv自身之error處理')
@@ -385,7 +397,8 @@ describe('writeBatch', function() {
         let falses = 0
         let wsx = null
         let orig = fs.createWriteStream
-        fs.createWriteStream = () => {
+        fs.createWriteStream = (p) => {
+            fs.writeFileSync(p, '') //替身串流不寫檔, 另建暫存檔供其後改名取代
             //高水位2小於BOM(3位元組): 連BOM之write亦回傳false, 須等drain後才寫第一批
             let ws = new Writable({
                 highWaterMark: 2,

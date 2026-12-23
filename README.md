@@ -13,7 +13,7 @@ CSV字串解析與CSV檔讀寫之工具
 
 ## 何時用 / 不適用
 - 適用:讀 CSV 檔或解析 CSV 字串為物件陣列(`ltdt`)或二維陣列(`mat`),自動清除 BOM
-- 適用:將物件陣列或二維陣列寫成 CSV 檔(預設加 BOM、分批編碼後以串流逐段寫入;物件陣列可用 `keys`、`kphead` 指定欄位與表頭;二維陣列須給 `opt.mode: 'mat'`)
+- 適用:將物件陣列或二維陣列寫成 CSV 檔(預設加 BOM、分批編碼後以串流逐段寫入暫存檔,全部寫完才改名取代目標;物件陣列可用 `keys`、`kphead` 指定欄位與表頭;二維陣列須給 `opt.mode: 'mat'`)
 - 適用:欄值含雙引號、逗號者(字串格內之雙引號寫為兩個雙引號,RFC 4180,寫出再以 `readCsv`、`parseCsv` 讀回,欄位與列數不變)
 - 不適用:超大檔之逐列串流處理(`readCsv`、`parseCsv` 將全部列讀入記憶體)
 - 不適用:欄值含換行而須原樣保存者(`writeCsv` 移除字串格內之 CR、LF)
@@ -24,9 +24,9 @@ CSV字串解析與CSV檔讀寫之工具
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WDataCsv.parseCsv | inp, [opt], [opt.mode], [opt.headers], [opt.skipLines], [opt.skipComments], [opt.separator], [opt.quote], [opt.escape], [opt.newline], [opt.strict], [opt.mapHeaders], [opt.mapValues], [opt.maxRowBytes] | 解析CSV字串 |
-| WDataCsv.readCsv | fp, [opt], [opt.mode], [opt.headers], [opt.skipLines], [opt.skipComments], [opt.separator], [opt.quote], [opt.escape], [opt.newline], [opt.strict], [opt.mapHeaders], [opt.mapValues], [opt.maxRowBytes] | 讀取CSV檔，自動清除BOM |
-| WDataCsv.writeCsv | fp, data, [opt], [opt.mode], [opt.keys], [opt.kphead], [opt.bom] | 輸出數據至CSV檔案 |
+| WDataCsv.parseCsv | inp, [opt], [opt.mode], [opt.headers], [opt.skipLines], [opt.skipComments], [opt.separator], [opt.quote], [opt.escape], [opt.newline], [opt.strict], [opt.mapHeaders], [opt.mapValues], [opt.maxRowBytes], [opt.funLog], [opt.logDetail], [opt.debug] | 解析CSV字串 |
+| WDataCsv.readCsv | fp, [opt], [opt.mode], [opt.headers], [opt.skipLines], [opt.skipComments], [opt.separator], [opt.quote], [opt.escape], [opt.newline], [opt.strict], [opt.mapHeaders], [opt.mapValues], [opt.maxRowBytes], [opt.funLog], [opt.logDetail], [opt.debug] | 讀取CSV檔，自動清除BOM |
+| WDataCsv.writeCsv | fp, data, [opt], [opt.mode], [opt.keys], [opt.kphead], [opt.bom], [opt.funLog], [opt.logDetail], [opt.debug] | 輸出數據至CSV檔案 |
 
 <!-- wpt:api:end -->
 
@@ -73,7 +73,7 @@ wdc.writeCsv(fp, ltdt)
 ```
 
 ## 用法
-以下自 `src/` 匯入(主入口之 `dist` 目前於 Node 下呼叫 `parseCsv`、`readCsv` 會以 `TypeError` 失敗):
+以下自 `src/` 匯入(自主入口 `w-data-csv` 匯入者用法相同):
 
 ```alias
 import WDataCsv from 'w-data-csv/src/WDataCsv.mjs'
@@ -109,10 +109,13 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 // => [ [ '5" pipe', 'a,b', 'c,d' ] ]
 ```
 
-`data` 於開檔前檢查,無效者以固定訊息 reject(字串)、不開檔,**既有檔原樣保留(不被截斷)**:
+`fp` 與 `data` 於開檔前檢查,無效者以固定訊息 reject `Error`、不開檔,**既有檔原樣保留**:
 
 | 情形 | reject 訊息 |
 | --- | --- |
+| `fp` 不是非空字串、為純空白、含 NUL、不是檔案路徑或檔名過長 | `invalid fp: …`(如 `invalid fp: must be a non-empty string`) |
+| 目標為資料夾、連結或特殊項目 | `invalid fp: must be a file or not exist` |
+| 上層路徑為檔案 | `invalid fp: must be under a folder` |
 | `data` 不是陣列 | `invalid data: must be an array` |
 | `mode: 'mat'` 時第 `i` 列不是陣列 | `invalid data[i]: must be an array` |
 | `mode: 'ltdt'` 時第 `i` 列不是物件(如二維陣列未給 `opt.mode: 'mat'`)、`opt.keys` 無效 | 沿用 wsemi `ltdtkeysheads2mat` 之訊息,如 `invalid ltdt[i]: must be an object`、`invalid keys: must be an array` |
@@ -122,7 +125,52 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 
 空陣列 `[]` 為合法資料,寫出只含 BOM 之檔(`bom: false` 時為空檔)並回 `finish`。
 
-已知限制:開檔後才發生之失敗(如磁碟空間不足、其後批之列取值拋錯)會 reject,但檔案已被開啟截斷而留下寫到一半之檔。
+### writeCsv 之寫入方式
+
+內容先寫到與目標同資料夾之暫存檔(`<檔名>.<pid>.<亂數>.tmp`),全部寫完並關閉後才改名取代目標。任何失敗(取值拋錯、磁碟空間不足、改名失敗)皆刪除暫存檔、**目標維持原內容**並 reject(`can not convert data to csv`、`can not write file`、`can not replace target file`,檔案系統之錯誤碼在 `err.code`)。
+
+- 改名遇占用類錯誤(`EPERM`、`EBUSY`、`EACCES`,例如 Windows 上目標被他行程開著)重試 3 次(間隔 50、100、150 毫秒),用盡即 reject,不退回就地覆寫
+- 上層資料夾不存在時 reject,不建立資料夾
+- 同一目標同時多次呼叫時,結果為其中一次之完整內容
+- 取代會建立新檔:原檔之權限與屬性不沿用,原檔之其他硬連結仍指向舊內容;行程於寫入中途被終止時可能留下暫存檔
+
+### 解析選項(`parseCsv`、`readCsv`)
+
+下列選項決定資料如何切欄。未給(`undefined`、`null`)與讀取時拋錯者維持 `csv-parser` 之預設;**給了而型別不合者 reject**(`invalid opt.<鍵名>: must be <種類>`)。`opt` 須為一般物件,且只讀其自有屬性。
+
+| 選項 | 可用值 |
+| --- | --- |
+| `mode` | `'ltdt'`(預設)、`'mat'`;其他值取預設 |
+| `headers` | `false`,或欄名陣列(元素為字串、有限數字、`null`、`undefined`);`true` 視為未給 |
+| `separator`、`newline` | 單一位元組之單字元字串 |
+| `quote` | 單一位元組之單字元字串,或 `''`(關閉引號處理) |
+| `escape` | 單一位元組之單字元字串,或 `''`、`false`(同 `quote`) |
+| `skipLines` | 非負整數 |
+| `maxRowBytes` | 正整數 |
+| `strict` | 布林 |
+| `skipComments` | 布林,或單一字元 |
+| `mapHeaders`、`mapValues` | 函數;其拋出之錯誤以 `can not parse csv` reject |
+
+`writeCsv` 之 `bom` 只收布林,其他值取預設 `true`。
+
+### 失敗之回報
+
+三個函數失敗時一律 reject `Error`,訊息為固定詞彙、不含輸入值與路徑,且不寫 console。要看原錯誤時給 `opt.funLog(label, safe, detail)`,或 `opt.logDetail: true`(輸出遮罩後之原錯誤至 console)。
+
+要知道哪個選項因非預期而改用預設(`mode`、`bom` 之值不合,或解析選項讀取時拋錯),給 `opt.debug: true`:警告以 `(訊息, 資訊物件)` 交給 `opt.funLog`,未給 `funLog` 時寫 `console.warn`;訊息不含傳入之值,同一函數之同一鍵每行程只警告一次。
+
+## Breaking changes
+
+Versions after 1.0.104:
+
+- **`parseCsv` and `readCsv` work from the main entry again.** Up to 1.0.104 the published `dist` build always failed there, because an ESM-only dependency was loaded with `require`; it is now bundled.
+- **Every failure rejects an `Error`.** Before, some rejections were plain strings and others native errors. Messages are fixed wording and no longer contain paths or input values; the file system error code is kept in `err.code`. `parseCsv` now rejects `invalid inp: must be a non-empty string`; `readCsv` reports an invalid path and a missing file (`invalid fp: must be an existing file`) separately.
+- **Nothing is written to the console by default.** Use `opt.funLog` or `opt.logDetail: true` to get the original error. `opt.debug: true` additionally warns (through `funLog`, or `console.warn` without it) when an unexpected option value was replaced by its default.
+- **A parsing option with the wrong type rejects** (`invalid opt.<name>: must be …`) instead of being passed through to `csv-parser`. Values that were accepted before and are rejected now include `maxRowBytes: Infinity` (omit it), `skipLines: -1` or `1.5`, a non-boolean `strict`, multi-character or multi-byte `separator` / `quote` / `newline`, `skipComments: ''` and `escape: 0`.
+- **`undefined` and `null` options mean "not given".** Before, for example, `separator: undefined` merged every column into one and `newline: undefined` returned no rows.
+- **`opt` must be a plain object.** Class instances, objects with a custom prototype, arrays and strings are rejected; inherited properties are not read.
+- **`writeCsv` writes through a temporary file and renames it over the target.** A failed write leaves the existing file untouched. The target becomes a new file (permissions and ACL are not carried over, other hard links keep the old content). Targets that are folders, links or special entries are rejected, and so are `Buffer` and `URL` values of `fp`. The file name must be valid under Windows naming rules on every platform.
+- **`bom` only accepts booleans.** Any other value, including `null` and `0`, now adds the BOM.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-data-csv/global.html).
