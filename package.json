@@ -1,6 +1,6 @@
 {
   "name": "w-data-csv",
-  "version": "1.0.107",
+  "version": "1.0.108",
   "description": "CSV字串解析與CSV檔讀寫之工具",
   "main": "dist/w-data-csv.umd.js",
   "dependencies": {

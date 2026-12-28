@@ -183,6 +183,26 @@ describe('optTypes', function() {
         assert.deepStrictEqual(r, [{ '#c': '1' }])
     })
 
+    it('headers之空位以_i為欄名, 不取原型上之同名索引', async function() {
+        //spec: 元素undefined以_i為欄名; 只讀自有屬性
+        let hs = ['x', 'b']
+        delete hs[0]
+        Object.prototype[0] = 'POLLUTED' // eslint-disable-line no-extend-native
+        let r
+        try {
+            r = await wdc.parseCsv('1,2\n', { headers: hs })
+        }
+        finally {
+            delete Object.prototype[0]
+        }
+        assert.deepStrictEqual(r, [{ _0: '1', b: '2' }])
+    })
+
+    it('mat模式仍檢測headers之型別', async function() {
+        //spec: 給了而型別不合者reject, 與mode無關
+        await chkFail(wdc.parseCsv('a\n1\n', { mode: 'mat', headers: 'a' }), 'invalid opt.headers: must be false or an array of column names')
+    })
+
     it('headers陣列於檢查後被改變, 不影響已通過檢查之複本', async function() {
         let hs = ['x', 'y']
         let p = wdc.parseCsv('1,2\n', { headers: hs })
@@ -293,7 +313,7 @@ describe('optTypes', function() {
             ['write mat列', () => wdc.writeCsv(fpOk, [1], { mode: 'mat' }), 'invalid data[0]: must be an array'],
             ['write 單一空列', () => wdc.writeCsv(fpOk, [[]], { mode: 'mat' }), 'invalid data: must be an array of non-empty rows'],
             ['write ltdt列', () => wdc.writeCsv(fpOk, [1]), 'invalid ltdt[0]: must be an object'],
-            ['write data取值拋錯', () => wdc.writeCsv(fpOk, [badRow]), 'invalid data: must be a readable array'],
+            ['write data取值拋錯', () => wdc.writeCsv(fpOk, [badRow]), 'can not convert data to csv'],
             ['write 首批取值拋錯', () => wdc.writeCsv(fpOk, [getterRow], { mode: 'mat' }), 'can not convert data to csv'],
             ['write 後批取值拋錯', () => wdc.writeCsv(fpOk, [['y'.repeat(1200000)], getterRow, ['z']], { mode: 'mat' }), 'can not convert data to csv'],
             ['write keys拋錯', () => wdc.writeCsv(fpOk, [{ a: 1 }], badKeys), 'invalid opt.keys: must be an array'],
@@ -422,6 +442,82 @@ describe('optTypes', function() {
         }
     })
 
+    it('回呼所拋錯誤之文字與csv-parser固定訊息相同: 仍為can not parse csv, 原錯誤經診斷出口', async function() {
+        //spec: mapHeaders、mapValues所拋之錯誤以can not parse csv reject; csv-parser自身之兩句固定訊息原樣沿用
+        for (let msg of ['Row length does not match headers', 'Row exceeds the maximum size']) {
+            for (let k of ['mapHeaders', 'mapValues']) {
+                let err = Object.assign(new RangeError(msg), { code: 'EFOO' })
+                let seen = []
+                let opt = {
+                    [k]: () => {
+                        throw err
+                    },
+                    funLog: (label, safe, detail) => seen.push(detail.message),
+                }
+                let e = await chkFail(wdc.parseCsv('a\n1\n', opt), 'can not parse csv', `parse ${k} ${msg}`)
+                assert.strictEqual(e.code, 'EFOO')
+                let fp = `${dir}/sameMsg.csv`
+                fs.writeFileSync(fp, 'a\n1\n')
+                await chkFail(wdc.readCsv(fp, opt), 'can not parse csv', `read ${k} ${msg}`)
+                assert.deepStrictEqual(seen, [msg, msg])
+            }
+        }
+    })
+
+    it('欄數不符之後回呼才拋錯: 仍回報先發生之欄數不符', async function() {
+        //spec: csv-parser自身之固定訊息原樣沿用; 其發出錯誤後仍會解析同一段之後續各列
+        let opt = {
+            strict: true,
+            mapValues: ({ value }) => {
+                if (value === 'boom') {
+                    throw new Error('boom')
+                }
+                return value
+            },
+        }
+        await chkFail(wdc.parseCsv('a,b\n1\nboom,2\n', opt), 'Row length does not match headers')
+    })
+
+    it('回呼回傳Promise: 以can not parse csv reject, 其拒絕不成為unhandledRejection', async function() {
+        //spec: mapHeaders、mapValues須同步回傳, 回傳Promise者reject(csv-parser同步取用, Promise會成為格值或使整欄被丟棄)
+        let unhandled = []
+        let on = (err) => unhandled.push(err)
+        process.on('unhandledRejection', on)
+        try {
+            let fp = `${dir}/pm.csv`
+            fs.writeFileSync(fp, 'a\n1\n')
+            let fns = {
+                resolved: async ({ value, header }) => value || header,
+                rejected: async () => {
+                    throw new Error('async-boom')
+                },
+            }
+            for (let k of ['mapHeaders', 'mapValues']) {
+                for (let kind of Object.keys(fns)) {
+                    let seen = []
+                    let opt = { [k]: fns[kind], funLog: (label, safe, detail) => seen.push(detail.message) }
+                    await chkFail(wdc.parseCsv('a\n1\n', opt), 'can not parse csv', `parse ${k} ${kind}`)
+                    await chkFail(wdc.readCsv(fp, opt), 'can not parse csv', `read ${k} ${kind}`)
+                    assert.deepStrictEqual(seen, Array(2).fill('callback returned a Promise, it must return the value synchronously'), `${k} ${kind}`)
+                }
+            }
+            //未處理之拒絕於微任務佇列清空後才通報
+            await new Promise((resolve) => setTimeout(resolve, 20))
+        }
+        finally {
+            process.off('unhandledRejection', on)
+        }
+        assert.deepStrictEqual(unhandled.map((err) => err.message), [])
+    })
+
+    it('回呼回傳非字串之一般值(數值、物件、null)照舊成為格值', async function() {
+        let d = new Date(0)
+        for (let v of [5, null, undefined, d, ['x'], { then: 1 }]) {
+            let r = await wdc.parseCsv('a\n1\n', { mapValues: () => v })
+            assert.ok(r.length === 1 && Object.keys(r[0]).length === 1 && r[0].a === v, util.inspect(v))
+        }
+    })
+
     it('回呼之引數與回傳值照csv-parser之呼叫傳遞', async function() {
         let got = []
         let r = await wdc.parseCsv('a\n1\n', {
@@ -518,6 +614,73 @@ describe('optTypes', function() {
             funLog,
         }), 'can not parse csv')
         assert.strictEqual(seen[1].detail.message, 'callback threw a falsy value')
+    })
+
+    //diagCases, 三個函數各一失敗之呼叫
+    let diagCases = () => {
+        let fp = `${dir}/diagSnap.csv`
+        fs.writeFileSync(fp, 'a,b\n1\n')
+        return [
+            ['parseCsv', (opt) => wdc.parseCsv('a,b\n1\n', Object.assign(opt, { strict: true }))],
+            ['readCsv', (opt) => wdc.readCsv(fp, Object.assign(opt, { strict: true }))],
+            ['writeCsv 開檔', (opt) => wdc.writeCsv(`${dir}/diagSnap-none/t.csv`, [{ a: 1 }], opt)],
+        ]
+    }
+
+    it('funLog與logDetail只讀自有屬性: 繼承鍵不使診斷輸出', async function() {
+        //spec: opt只讀其自有屬性, 未要求時不寫console
+        for (let [label, run] of diagCases()) {
+            let seen = []
+            Object.prototype.funLog = () => seen.push('funLog') // eslint-disable-line no-extend-native
+            Object.prototype.logDetail = true // eslint-disable-line no-extend-native
+            let calls
+            try {
+                calls = await captureConsole(async () => {
+                    await settle(run({}))
+                })
+            }
+            finally {
+                delete Object.prototype.funLog
+                delete Object.prototype.logDetail
+            }
+            assert.deepStrictEqual(seen, [], `${label}: 繼承之funLog`)
+            assert.deepStrictEqual(calls, [], `${label}: 繼承之logDetail`)
+        }
+    })
+
+    it('funLog與logDetail於呼叫時取得且各只讀一次: 呼叫後改動opt不影響該次輸出', async function() {
+        //spec: 每個鍵只讀一次(快照)
+        for (let [label, run] of diagCases()) {
+            let seen = []
+            let opt = { funLog: () => seen.push('initial') }
+            let p = settle(run(opt))
+            opt.funLog = () => seen.push('mutated')
+            await p
+            assert.deepStrictEqual(seen, ['initial'], label)
+
+            let o2 = { logDetail: true }
+            let calls = await captureConsole(async () => {
+                let p2 = settle(run(o2))
+                o2.logDetail = false
+                await p2
+            })
+            assert.strictEqual(calls.length, 1, `${label}: 呼叫時為true者輸出`)
+
+            let n = { funLog: 0, logDetail: 0 }
+            let o3 = {
+                debug: true,
+                get funLog() {
+                    n.funLog++
+                    return () => {}
+                },
+                get logDetail() {
+                    n.logDetail++
+                    return false
+                },
+            }
+            await settle(run(o3))
+            assert.deepStrictEqual(n, { funLog: 1, logDetail: 1 }, label)
+        }
     })
 
     it('debug為true時, 非預期而改用預設之選項各警告一次(函數名、鍵名、所採預設, 不含傳入值); 非true不警告', async function() {

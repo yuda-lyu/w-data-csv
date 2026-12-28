@@ -114,22 +114,26 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 | 情形 | reject 訊息 |
 | --- | --- |
 | `fp` 不是非空字串、為純空白、含 NUL、不是檔案路徑或檔名過長 | `invalid fp: …`(如 `invalid fp: must be a non-empty string`) |
-| 目標為資料夾、連結或特殊項目 | `invalid fp: must be a file or not exist` |
+| 目標為資料夾、連結或特殊項目,或讀不到其種類(如無權限) | `invalid fp: must be a file or not exist` |
 | 上層路徑為檔案 | `invalid fp: must be under a folder` |
 | `data` 不是陣列 | `invalid data: must be an array` |
 | `mode: 'mat'` 時第 `i` 列不是陣列 | `invalid data[i]: must be an array` |
-| `mode: 'ltdt'` 時第 `i` 列不是物件(如二維陣列未給 `opt.mode: 'mat'`)、`opt.keys` 無效 | 沿用 wsemi `ltdtkeysheads2mat` 之訊息,如 `invalid ltdt[i]: must be an object`、`invalid keys: must be an array` |
+| `mode: 'ltdt'` 時第 `i` 列不是物件(如二維陣列未給 `opt.mode: 'mat'`)、`opt.keys` 無效(不論有無資料) | 沿用 wsemi `ltdtkeysheads2mat` 之訊息,如 `invalid ltdt[i]: must be an object`、`invalid keys: must be an array` |
 | 僅含單一空列(如 `[[]]`) | `invalid data: must be an array of non-empty rows` |
-| 讀取 `data` 時拋錯(如取列之 getter 拋錯) | `invalid data: must be a readable array` |
-| 取列值或編碼時拋錯 | `can not convert data to csv` |
+| 讀取 `data` 之列時拋錯(如取列之 getter 拋錯) | `invalid data: must be a readable array` |
+| 取格值(`mode: 'ltdt'` 為欄值)或編碼時拋錯 | `can not convert data to csv` |
 
 空陣列 `[]` 為合法資料,寫出只含 BOM 之檔(`bom: false` 時為空檔)並回 `finish`。
 
+全部列與格於開檔前讀取,各僅一次,呼叫後改動 `data` 不影響輸出。`mode: 'mat'` 為此於寫入期間另占一份各列之淺複本(大小同原列陣列,不複製字串內容)。
+
 ### writeCsv 之寫入方式
 
-內容先寫到與目標同資料夾之暫存檔(`<檔名>.<pid>.<亂數>.tmp`),全部寫完並關閉後才改名取代目標。任何失敗(取值拋錯、磁碟空間不足、改名失敗)皆刪除暫存檔、**目標維持原內容**並 reject(`can not convert data to csv`、`can not write file`、`can not replace target file`,檔案系統之錯誤碼在 `err.code`)。
+內容先寫到與目標同資料夾之暫存檔(`<檔名>.<pid>.<亂數>.tmp`),全部寫完並關閉後才改名取代目標。任何失敗(後批無法編碼、磁碟空間不足、改名失敗)皆刪除暫存檔、**目標維持原內容**並 reject(`can not convert data to csv`、`can not write file`、`can not replace target file`,檔案系統之錯誤碼在 `err.code`)。
 
 - 改名遇占用類錯誤(`EPERM`、`EBUSY`、`EACCES`,例如 Windows 上目標被他行程開著)重試 3 次(間隔 50、100、150 毫秒),用盡即 reject,不退回就地覆寫
+- 改名前重新確認目標仍為一般檔案或不存在,無法確認者不取代
+- 相對路徑以呼叫時之工作目錄解析
 - 上層資料夾不存在時 reject,不建立資料夾
 - 同一目標同時多次呼叫時,結果為其中一次之完整內容
 - 取代會建立新檔:原檔之權限與屬性不沿用,原檔之其他硬連結仍指向舊內容;行程於寫入中途被終止時可能留下暫存檔
@@ -141,7 +145,7 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 | 選項 | 可用值 |
 | --- | --- |
 | `mode` | `'ltdt'`(預設)、`'mat'`;其他值取預設 |
-| `headers` | `false`,或欄名陣列(元素為字串、有限數字、`null`、`undefined`);`true` 視為未給 |
+| `headers` | `false`,或欄名陣列(元素為字串、有限數字、`null`、`undefined`);`true` 視為未給;`mode: 'mat'` 時不作用,仍檢測型別 |
 | `separator`、`newline` | 單一位元組之單字元字串 |
 | `quote` | 單一位元組之單字元字串,或 `''`(關閉引號處理) |
 | `escape` | 單一位元組之單字元字串,或 `''`、`false`(同 `quote`) |
@@ -149,17 +153,27 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 | `maxRowBytes` | 正整數 |
 | `strict` | 布林 |
 | `skipComments` | 布林,或單一字元 |
-| `mapHeaders`、`mapValues` | 函數;其拋出之錯誤以 `can not parse csv` reject |
+| `mapHeaders`、`mapValues` | 函數,須同步回傳;拋錯或回傳 Promise 者以 `can not parse csv` reject |
 
 `writeCsv` 之 `bom` 只收布林,其他值取預設 `true`。
 
 ### 失敗之回報
 
-三個函數失敗時一律 reject `Error`,訊息為固定詞彙、不含輸入值與路徑,且不寫 console。要看原錯誤時給 `opt.funLog(label, safe, detail)`,或 `opt.logDetail: true`(輸出遮罩後之原錯誤至 console)。
+三個函數失敗時一律 reject `Error`,訊息為固定詞彙、不含輸入值與路徑,且不寫 console。要看原錯誤時給 `opt.funLog(label, safe, detail)`,或 `opt.logDetail: true`(輸出遮罩後之原錯誤至 console);兩鍵於呼叫時讀取一次,呼叫後改動不影響該次輸出。
 
 要知道哪個選項因非預期而改用預設(`mode`、`bom` 之值不合,或解析選項讀取時拋錯),給 `opt.debug: true`:警告以 `(訊息, 資訊物件)` 交給 `opt.funLog`,未給 `funLog` 時寫 `console.warn`;訊息不含傳入之值,同一函數之同一鍵每行程只警告一次。
 
 ## Breaking changes
+
+Versions after 1.0.107:
+
+- **`mapHeaders` and `mapValues` must return synchronously.** A callback that returns a Promise now rejects `can not parse csv`. Before, the Promise itself became the cell value (`mapValues`) or the column was dropped (`mapHeaders`), and a rejected one raised `unhandledRejection`. Parse first, then convert the returned rows with your own async code.
+- **`writeCsv` rejects an invalid `opt.keys` even when `data` is `[]`** (for example `invalid keys: must be an array`). Before, it wrote a file holding only the BOM and resolved. Pass an array, or omit `keys`.
+- **A throwing field getter in `mode: 'ltdt'` rejects `can not convert data to csv`,** the same as `mode: 'mat'`. Before, it was `invalid data: must be a readable array`, which now only means that a row could not be read. Update code that compares the message.
+- **`writeCsv` reads all of `data` before it opens the file.** Before, with `mode: 'mat'`, rows after the first batch (about one million characters) were read while writing, so changing them after the call could mix old and new content. `mode: 'mat'` now holds a shallow copy of the rows while writing. Code that filled later rows after calling `writeCsv` must fill them before the call.
+- **`opt.funLog` now also receives the original error when reading or encoding `data` fails,** and `opt.logDetail: true` prints it. Before, such errors were not reported. `funLog` and `logDetail` are read once at the call and only as own properties of `opt`.
+- **An error thrown by `mapHeaders` or `mapValues` always rejects `can not parse csv`,** also when its text equals one of the two parser messages (`Row length does not match headers`, `Row exceeds the maximum size`).
+- **`writeCsv` does not replace a target whose kind cannot be read** (for example, for lack of permission). It rejects and keeps the existing file; before, it went on to rename. A relative `fp` is now resolved when `writeCsv` is called, so a getter in `opt` or `data` that changes the working directory no longer redirects the file. Nothing to change unless you relied on either.
 
 Versions after 1.0.104:
 

@@ -317,6 +317,30 @@ describe('writeBatch', function() {
 
     })
 
+    it('呼叫後改動data不影響輸出: 任一批之格、列與資料陣列, 兩種mode相同', async function() {
+
+        //spec: 全部列與格於開檔前讀取, 呼叫後改動data不影響輸出
+        let mk = {
+            mat: () => [[big, 'r0'], ['old1', 'r1'], ['old2', 'r2']],
+            ltdt: () => [{ a: big, b: 'r0' }, { a: 'old1', b: 'r1' }, { a: 'old2', b: 'r2' }],
+        }
+        let head = { mat: '', ltdt: '"a","b"\r\n' }
+        for (let mode of ['mat', 'ltdt']) {
+            let data = mk[mode]()
+            let k = mode === 'mat' ? 0 : 'a'
+            let p = write(data, { mode })
+            data[0][k] = 'CHANGED'
+            data[1][k] = 'CHANGED'
+            data[2] = null
+            data.push('CHANGED')
+            let r = await p
+            assert.ok(r.chunks.length >= 3, `${mode}: 前提: 應分為多批`)
+            let c = `${BOM}${head[mode]}"${big}","r0"\r\n"old1","r1"\r\n"old2","r2"\r\n`
+            assert.ok(r.text === c, `${mode}: 長度${r.text.length}, 期望${c.length}, 結尾${JSON.stringify(r.text.slice(-60))}`)
+        }
+
+    })
+
     it('空陣列: 只寫BOM一段(bom:false不寫入任何段), 不寫入空字串之批', async function() {
 
         //spec: []為合法資料, 寫出只含BOM之檔(bom:false為空檔); 無列可寫即不編碼、不寫入批

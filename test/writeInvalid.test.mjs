@@ -170,6 +170,97 @@ describe('writeInvalid', function() {
 
     })
 
+    it('ltdt: keys無效者不因data為空陣列而放行, 訊息同有資料時; 有效或未給者照常寫出只含BOM之檔', async function() {
+
+        //spec: opt.keys無效者reject(沿用wsemi之訊息), 與有無資料無關; 空陣列本身為合法資料
+        for (let keys of ['a', {}, 5, [null], ['', undefined]]) {
+            let ref = ltdtkeysheads2mat([{ a: 1 }], keys, undefined, { returnWithStateAndMsg: true })
+            assert.ok(ref.state === 'error' && typeof ref.msg === 'string', '前提: wsemi應判為無效')
+            await chkRejectKeep(`空資料 keys=${JSON.stringify(keys)}`, [], { keys }, ref.msg)
+        }
+        for (let opt of [{}, { keys: null }, { keys: [] }, { keys: ['a'] }, { keys: ['a'], kphead: { a: 'A' } }]) {
+            let r = await call([], opt)
+            assert.ok(r.ok === true && r.v === 'finish', JSON.stringify(opt))
+            assert.strict.equal(fs.readFileSync(r.fp, 'utf8'), BOM, JSON.stringify(opt))
+        }
+
+    })
+
+    //失敗之原錯誤: 取列、取格(兩種mode), [標籤, data, mode, 預期訊息, 原錯誤文字]
+    let readFails = () => {
+        let boom = (o, k, msg) => Object.defineProperty(o, k, {
+            enumerable: true,
+            get() {
+                throw new Error(msg)
+            },
+        })
+        return [
+            ['mat 取列', boom([['a']], 1, 'row-secret'), 'mat', 'invalid data: must be a readable array', 'row-secret'],
+            ['ltdt 取列', boom([{ a: 1 }], 1, 'row-secret'), 'ltdt', 'invalid data: must be a readable array', 'row-secret'],
+            ['mat 取格', [['a'], boom([], 0, 'cell-secret')], 'mat', 'can not convert data to csv', 'cell-secret'],
+            ['ltdt 取欄值', [{ a: 1 }, boom({}, 'a', 'cell-secret')], 'ltdt', 'can not convert data to csv', 'cell-secret'],
+        ]
+    }
+
+    it('取列拋錯與取格拋錯分報, 兩種mode之訊息相同', async function() {
+
+        //spec: 讀取data之列時拋錯為must be a readable array, 取格值(欄值)拋錯為can not convert data to csv
+        for (let [label, data, mode, msg] of readFails()) {
+            await chkRejectKeep(label, data, { mode }, msg)
+        }
+
+    })
+
+    it('取列、取格拋錯之原錯誤經funLog或logDetail輸出恰一次, 未要求時不輸出', async function() {
+
+        //spec: 失敗之原錯誤僅於opt.funLog為函數或opt.logDetail為true時輸出
+        let names = ['log', 'info', 'warn', 'error']
+        for (let [label, , mode, msg, secret] of readFails()) {
+            let orig = names.map((k) => console[k])
+            let lines = []
+            names.forEach((k) => {
+                console[k] = (...args) => lines.push(args)
+            })
+            let seen = []
+            let rs
+            let nQuiet = 0
+            try {
+                let get = () => readFails().find((x) => x[0] === label)[1]
+                rs = [await call(get(), { mode, funLog: (...args) => seen.push(args) })]
+                rs.push(await call(get(), { mode }))
+                nQuiet = lines.length
+                rs.push(await call(get(), { mode, logDetail: true }))
+            }
+            finally {
+                names.forEach((k, i) => {
+                    console[k] = orig[i]
+                })
+            }
+            for (let r of rs) {
+                assert.ok(r.ok === false && r.e.message === msg, `${label}: ${r.e}`)
+            }
+            assert.strict.equal(nQuiet, 0, `${label}: 未要求時不寫console`)
+            assert.strict.equal(seen.length, 1, `${label}: funLog恰一次`)
+            assert.strict.equal(seen[0][0], 'w-data-csv writeCsv failed', label)
+            assert.strict.equal(seen[0][2].message, secret, `${label}: 原錯誤`)
+            assert.strict.equal(lines.length, 1, `${label}: logDetail恰一次`)
+            assert.ok(lines[0][1].message === secret, `${label}: console之原錯誤`)
+        }
+
+    })
+
+    it('資料無效而無原錯誤者不經診斷出口', async function() {
+
+        let seen = []
+        let funLog = (label) => seen.push(label)
+        for (let [data, opt] of [['x', {}], [[1], { mode: 'mat' }], [[[]], { mode: 'mat' }], [[1], {}], [[{ a: 1 }], { keys: 'a' }]]) {
+            let r = await call(data, { ...opt, funLog })
+            assert.ok(r.ok === false)
+        }
+        assert.deepStrictEqual(seen, [])
+
+    })
+
     it('列取值拋錯: 首批內者於開檔前reject(固定訊息, 不含原錯誤文字)且既有檔保留', async function() {
 
         let arm = { on: true }
@@ -177,14 +268,53 @@ describe('writeInvalid', function() {
 
     })
 
-    it('列取值拋錯: 後批內者reject(固定訊息)、既有檔原樣保留、無暫存檔殘留且不懸置', async function() {
+    it('列取值拋錯: 位於後批者亦於開檔前reject且既有檔保留', async function() {
+
+        //spec: 全部列與格於開檔前讀取
+        let arm = { on: true }
+        await chkRejectKeep('mat 後批列拋錯', [['x'.repeat(1200000)], boomRow(arm), ['z']], { mode: 'mat' }, 'can not convert data to csv')
+
+    })
+
+    //failEncode, 使格值為mark(數值)者於編碼時拋錯(替身, 代替單批超過字串上限而拋RangeError之情形: 以真實資料重現須數百MB)
+    let mark = 777.25
+    let failEncode = async (fn) => {
+        let orig = RegExp.prototype.test
+        let nHit = 0
+        RegExp.prototype.test = function(s) { // eslint-disable-line no-extend-native
+            if (s === String(mark)) {
+                nHit++
+                throw new RangeError('encode-secret')
+            }
+            return orig.call(this, s)
+        }
+        try {
+            await fn()
+        }
+        finally {
+            RegExp.prototype.test = orig // eslint-disable-line no-extend-native
+        }
+        assert.ok(nHit > 0, '前提: 編碼走到替身')
+    }
+
+    it('首批編碼拋錯: 開檔前reject, 原錯誤經診斷出口輸出一次', async function() {
+
+        let seen = []
+        await failEncode(async () => {
+            await chkRejectKeep('首批編碼', [[mark], ['z']], { mode: 'mat', funLog: (label, safe, detail) => seen.push([label, safe.errType, detail.message]) }, 'can not convert data to csv')
+        })
+        assert.deepStrictEqual(seen, [['w-data-csv writeCsv failed', 'RangeError', 'encode-secret']])
+
+    })
+
+    it('後批編碼拋錯: reject(固定訊息)、既有檔原樣保留、無暫存檔殘留且不懸置, 原錯誤經診斷出口輸出一次', async function() {
 
         //spec: 寫入中途失敗時reject固定訊息, 目標檔維持原內容, 本次之暫存檔須刪除
         let big = 'x'.repeat(1200000)
-        let arm = { on: true }
         let fp = `${dir}/f${n++}.csv`
         fs.writeFileSync(fp, ORIG)
-        let data = [[big], [big], boomRow(arm), ['z']]
+        let data = [[big], [big], [mark], ['z']]
+        let seen = []
         let wsx = null
         let orig = fs.createWriteStream
         fs.createWriteStream = (...args) => {
@@ -193,14 +323,16 @@ describe('writeInvalid', function() {
         }
         let r
         try {
-            r = await wdc.writeCsv(fp, data, { mode: 'mat' }).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }))
+            await failEncode(async () => {
+                r = await wdc.writeCsv(fp, data, { mode: 'mat', funLog: (label, safe, detail) => seen.push([label, detail.message]) }).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }))
+            })
         }
         finally {
             fs.createWriteStream = orig
         }
         assert.ok(r.ok === false, '應reject')
         assert.ok(r.e instanceof Error && r.e.message === 'can not convert data to csv', `訊息不符: ${r.e}`)
-        assert.ok(!String(r.e).includes('boom-secret-value'), '訊息不得含原錯誤文字')
+        assert.deepStrictEqual(seen, [['w-data-csv writeCsv failed', 'encode-secret']])
 
         //回傳時串流已關閉(控制代碼已釋放), 且第1批已寫出過(確實走到寫入中途)
         assert.ok(wsx !== null && wsx.destroyed && wsx.closed, '前提: 已開檔且回傳前已關閉')

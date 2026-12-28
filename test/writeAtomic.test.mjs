@@ -77,6 +77,30 @@ describe('writeAtomic', function() {
         }
     }
 
+    //atFirstWrite, 於暫存檔已開而寫出第1段時執行act一次(模擬寫入期間之外部變動)
+    let atFirstWrite = (act, fn) => withFs(fs, 'createWriteStream', (orig) => (...args) => {
+        let ws = orig(...args)
+        let w = ws.write.bind(ws)
+        let done = false
+        ws.write = (...a) => {
+            if (!done) {
+                done = true
+                act()
+            }
+            return w(...a)
+        }
+        return ws
+    }, fn)
+
+    //denyLstat, 使對fp取狀態(lstat)失敗nFail次, 其後恢復
+    let denyLstat = (fp, code, nFail, fn) => withFs(fs, 'lstatSync', (orig) => (p, o) => {
+        if (nFail > 0 && path.resolve(p) === path.resolve(fp)) {
+            nFail--
+            throw Object.assign(new Error('denied'), { code })
+        }
+        return orig(p, o)
+    }, fn)
+
     it('目標被另一行程開著: 改名失敗後於放開時重試成功(真實持檔行程)', async function() {
         if (process.platform !== 'win32') {
             this.skip()
@@ -217,7 +241,7 @@ describe('writeAtomic', function() {
 
     })
 
-    it('第1批已寫出、第2批取值拋錯: 既有檔逐位元組不變、資料夾內無殘留', async function() {
+    it('第2批之格取值拋錯: 既有檔逐位元組不變、資料夾內無殘留', async function() {
 
         let d = newDir()
         let fp = `${d}/t.csv`
@@ -299,18 +323,13 @@ describe('writeAtomic', function() {
         fs.mkdirSync(real)
         let fp = `${d}/t.csv`
         fs.writeFileSync(fp, ORIG)
-        let row = ['x']
-        Object.defineProperty(row, 0, {
-            get() {
-                //第2批取值時(已開暫存檔並寫出第1批)把目標換成junction
-                if (fs.lstatSync(fp).isFile()) {
-                    fs.unlinkSync(fp)
-                    fs.symlinkSync(real, fp, 'junction')
-                }
-                return 'x'
-            },
+        let r
+        await atFirstWrite(() => {
+            fs.unlinkSync(fp)
+            fs.symlinkSync(real, fp, 'junction')
+        }, async () => {
+            r = await settle(wdc.writeCsv(fp, [['a']], { mode: 'mat' }))
         })
-        let r = await settle(wdc.writeCsv(fp, [['y'.repeat(1200000)], row, ['z']], { mode: 'mat' }))
         chkFail(r, 'invalid fp: must be a file or not exist')
         assert.ok(fs.lstatSync(fp).isSymbolicLink(), '連結須保留')
         assert.deepStrictEqual(fs.readdirSync(real), [])
@@ -318,22 +337,124 @@ describe('writeAtomic', function() {
 
     })
 
-    it('相對路徑於寫入期間工作目錄改變, 仍寫到原資料夾之目標', async function() {
+    it('改名前讀不到目標之種類: 不取代, 保留原檔並帶錯誤碼; 占用類者重試後可成功', async function() {
+
+        //spec: 改名前重新確認目標仍為一般檔案或不存在, 無法確認者不取代; 占用類錯誤重試3次
+        for (let [code, nFail, nRename] of [['EIO', 1, 0], ['EACCES', 4, 0], ['EACCES', 3, 1]]) {
+            let d = newDir()
+            let fp = `${d}/t.csv`
+            fs.writeFileSync(fp, ORIG)
+            let n = 0
+            let seen = []
+            let r
+            await withFs(fs.promises, 'rename', (orig) => (...args) => {
+                n++
+                return orig(...args)
+            }, async () => {
+                //開檔前之判定須通過, 故於寫出第1段後才使狀態讀不到
+                let on = false
+                await withFs(fs, 'lstatSync', (orig) => (p, o) => {
+                    if (on && nFail > 0 && path.resolve(p) === path.resolve(fp)) {
+                        nFail--
+                        throw Object.assign(new Error('denied'), { code })
+                    }
+                    return orig(p, o)
+                }, () => atFirstWrite(() => {
+                    on = true
+                }, async () => {
+                    r = await settle(wdc.writeCsv(fp, [['a']], { mode: 'mat', funLog: (label, safe, detail) => seen.push(detail.message) }))
+                }))
+            })
+            assert.strictEqual(n, nRename, `${code}: 改名次數`)
+            assert.deepStrictEqual(tmps(d), [])
+            if (nRename === 0) {
+                chkFail(r, 'can not replace target file', code)
+                assert.strictEqual(fs.readFileSync(fp, 'utf8'), ORIG)
+                assert.deepStrictEqual(seen, [`operation failed (code ${code})`]) //wsemi之fsGetEntryKind所回之錯誤(不帶路徑, 保留錯誤碼)
+            }
+            else {
+                assert.ok(r.ok === true, `應resolve, 實際${r.e}`)
+                assert.strictEqual(fs.readFileSync(fp, 'utf8'), BOM + '"a"\r\n')
+            }
+        }
+
+    })
+
+    it('開檔前讀不到目標之種類: 即拒且不建立暫存檔', async function() {
+
+        let d = newDir()
+        let fp = `${d}/t.csv`
+        fs.writeFileSync(fp, ORIG)
+        let nOpen = 0
+        let r
+        await withFs(fs, 'createWriteStream', (orig) => (...args) => {
+            nOpen++
+            return orig(...args)
+        }, () => denyLstat(fp, 'EIO', 1, async () => {
+            r = await settle(wdc.writeCsv(fp, [['a']], { mode: 'mat' }))
+        }))
+        chkFail(r, 'invalid fp: must be a file or not exist')
+        assert.strictEqual(nOpen, 0)
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), ORIG)
+
+    })
+
+    it('相對路徑以呼叫時之工作目錄解析: opt、data之取值或寫入期間改變工作目錄, 仍寫到原資料夾之目標', async function() {
+
+        let cwd = process.cwd()
+        let getter = (o, k, act, v) => Object.defineProperty(o, k, {
+            enumerable: true,
+            get() {
+                act()
+                return v
+            },
+        })
+        let cases = {
+            opt: (go) => [[['x']], getter({}, 'mode', go, 'mat')],
+            mat格: (go) => [[getter([], 0, go, 'x')], { mode: 'mat' }],
+            ltdt欄值: (go) => [[getter({}, 'x', go, 1)], {}],
+            寫入期間: () => [[['x']], { mode: 'mat' }],
+        }
+        for (let label of Object.keys(cases)) {
+            let d = newDir()
+            let other = path.resolve(`${d}/other`)
+            fs.mkdirSync(other)
+            let n = 0
+            let go = () => {
+                n++
+                process.chdir(other)
+            }
+            let [data, opt] = cases[label](go)
+            let r
+            try {
+                await atFirstWrite(label === '寫入期間' ? go : () => {}, async () => {
+                    r = await settle(wdc.writeCsv(`${d}/t.csv`, data, opt))
+                })
+            }
+            finally {
+                process.chdir(cwd)
+            }
+            assert.ok(n > 0, `${label}: 前提: 工作目錄曾改變`)
+            assert.ok(r.ok === true, `${label}: 應resolve, 實際${r.e}`)
+            assert.ok(fs.readFileSync(`${d}/t.csv`, 'utf8').startsWith(BOM + '"x"'), label)
+            assert.deepStrictEqual(fs.readdirSync(other), [], label)
+            assert.deepStrictEqual(tmps(d), [], label)
+        }
+
+    })
+
+    it('絕對路徑於寫入期間工作目錄改變, 仍寫到該路徑', async function() {
 
         let d = newDir()
         let other = path.resolve(`${d}/other`)
         fs.mkdirSync(other)
+        let fp = path.resolve(`${d}/t.csv`)
         let cwd = process.cwd()
-        let row = ['x']
-        Object.defineProperty(row, 0, {
-            get() {
-                process.chdir(other)
-                return 'x'
-            },
-        })
         let r
         try {
-            r = await settle(wdc.writeCsv(`${d}/t.csv`, [['y'.repeat(1200000)], row, ['z']], { mode: 'mat' }))
+            await atFirstWrite(() => process.chdir(other), async () => {
+                r = await settle(wdc.writeCsv(fp, [['x']], { mode: 'mat' }))
+            })
         }
         finally {
             process.chdir(cwd)
