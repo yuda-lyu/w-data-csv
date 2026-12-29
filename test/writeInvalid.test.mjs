@@ -186,6 +186,33 @@ describe('writeInvalid', function() {
 
     })
 
+    it('ltdt: data為空陣列時不讀kphead之內容, 照常寫出只含BOM之檔; keys無效者仍拒收', async function() {
+
+        //spec: 空陣列為合法資料, 不輸出表頭, 故kphead內各鍵不讀取
+        let nRead = 0
+        let gen = (k) => Object.defineProperty({}, k, {
+            enumerable: true,
+            get() {
+                nRead++
+                throw new Error('kphead-secret')
+            },
+        })
+        for (let [k, opt] of [['k', {}], ['k', { keys: [] }], ['a', { keys: ['a'] }]]) {
+            for (let bom of [true, false]) {
+                let r = await call([], { ...opt, kphead: gen(k), bom })
+                assert.ok(r.ok === true && r.v === 'finish', `${k} ${JSON.stringify(opt)}: ${r.e}`)
+                assert.strict.equal(fs.readFileSync(r.fp, 'utf8'), bom ? BOM : '')
+            }
+        }
+        assert.strict.equal(nRead, 0)
+        await chkRejectKeep('空資料而keys無效', [], { keys: 'a', kphead: gen('k') }, 'invalid keys: must be an array')
+
+        //對照: 有資料時表頭取自kphead, 讀取拋錯即拒
+        await chkRejectKeep('有資料', [{ a: 1 }], { kphead: gen('a') }, 'can not convert data to csv')
+        assert.strict.equal(nRead, 1)
+
+    })
+
     //失敗之原錯誤: 取列、取格(兩種mode), [標籤, data, mode, 預期訊息, 原錯誤文字]
     let readFails = () => {
         let boom = (o, k, msg) => Object.defineProperty(o, k, {
@@ -278,13 +305,14 @@ describe('writeInvalid', function() {
 
     //failEncode, 使格值為mark(數值)者於編碼時拋錯(替身, 代替單批超過字串上限而拋RangeError之情形: 以真實資料重現須數百MB)
     let mark = 777.25
-    let failEncode = async (fn) => {
+    let failEncode = async (fn, ...vals) => {
+        let val = vals.length > 0 ? vals[0] : new RangeError('encode-secret')
         let orig = RegExp.prototype.test
         let nHit = 0
         RegExp.prototype.test = function(s) { // eslint-disable-line no-extend-native
             if (s === String(mark)) {
                 nHit++
-                throw new RangeError('encode-secret')
+                throw val
             }
             return orig.call(this, s)
         }
@@ -304,6 +332,32 @@ describe('writeInvalid', function() {
             await chkRejectKeep('首批編碼', [[mark], ['z']], { mode: 'mat', funLog: (label, safe, detail) => seen.push([label, safe.errType, detail.message]) }, 'can not convert data to csv')
         })
         assert.deepStrictEqual(seen, [['w-data-csv writeCsv failed', 'RangeError', 'encode-secret']])
+
+    })
+
+    it('編碼拋出非Error之值(字串、空字串、undefined等): 同樣以固定訊息reject, 原值經診斷出口輸出一次', async function() {
+
+        //spec: 訊息為固定詞彙、不含原錯誤文字; 編碼失敗之原錯誤交opt.funLog
+        for (let val of ['encode-secret', '', undefined, null, 0]) {
+            let label = `拋出${typeof val} ${val}`
+            let seen = []
+            let opt = { mode: 'mat', funLog: (...args) => seen.push(args) }
+            await failEncode(() => chkRejectKeep(`首批 ${label}`, [[mark], ['z']], opt, 'can not convert data to csv'), val)
+            assert.deepStrictEqual(seen.map((v) => [v[0], v[2]]), [['w-data-csv writeCsv failed', val]], label)
+        }
+
+        //後批: 已開檔, 既有檔保留且暫存檔清除
+        let big = 'x'.repeat(1200000)
+        let seen = []
+        let r
+        await failEncode(async () => {
+            r = await call([[big], [big], [mark], ['z']], { mode: 'mat', funLog: (...args) => seen.push(args) })
+        }, 'encode-secret')
+        assert.ok(r.ok === false && r.nOpen === 1, '前提: 後批才失敗')
+        assert.strictEqual(r.e.message, 'can not convert data to csv')
+        assert.deepStrictEqual(seen.map((v) => [v[0], v[2]]), [['w-data-csv writeCsv failed', 'encode-secret']])
+        assert.strictEqual(fs.readFileSync(r.fp, 'utf8'), ORIG)
+        assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [])
 
     })
 

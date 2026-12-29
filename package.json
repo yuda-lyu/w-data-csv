@@ -1,6 +1,6 @@
 {
   "name": "w-data-csv",
-  "version": "1.0.108",
+  "version": "1.0.109",
   "description": "CSV字串解析與CSV檔讀寫之工具",
   "main": "dist/w-data-csv.umd.js",
   "dependencies": {
@@ -9,7 +9,7 @@
     "wsemi": "^1.9.129"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.45"
+    "w-package-tools": "^1.1.47"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

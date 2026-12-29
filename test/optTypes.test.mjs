@@ -2,6 +2,7 @@ import assert from 'assert'
 import fs from 'fs'
 import util from 'util'
 import { Readable } from 'stream'
+import csvParse from 'csv-parser'
 import wdc from '../src/WDataCsv.mjs'
 
 
@@ -437,7 +438,11 @@ describe('optTypes', function() {
                 throw val
             }
             for (let inp of ['a\n1', 'a\n1\n', 'a']) {
-                await chkFail(wdc.parseCsv(inp, inp === 'a' ? { mapHeaders: boom } : { mapValues: boom }), 'can not parse csv', `${util.inspect(val)} ${JSON.stringify(inp)}`)
+                let label = `${util.inspect(val)} ${JSON.stringify(inp)}`
+                let seen = []
+                let funLog = (text, safe, detail) => seen.push(detail.message)
+                await chkFail(wdc.parseCsv(inp, inp === 'a' ? { mapHeaders: boom, funLog } : { mapValues: boom, funLog }), 'can not parse csv', label)
+                assert.deepStrictEqual(seen, ['callback threw a falsy value'], label)
             }
         }
     })
@@ -461,6 +466,41 @@ describe('optTypes', function() {
                 await chkFail(wdc.readCsv(fp, opt), 'can not parse csv', `read ${k} ${msg}`)
                 assert.deepStrictEqual(seen, [msg, msg])
             }
+        }
+    })
+
+    it('同一次解析中回呼拋錯多次: 首個錯誤之文字與固定訊息相同, 仍為can not parse csv', async function() {
+        //spec: 回呼所拋之錯誤一律can not parse csv, 不論拋幾次
+        //csv-parser 3.2.1於回呼拋錯後不再呼叫回呼, 故以替身使其解析完下一列才拋出首個錯誤
+        let proto = Object.getPrototypeOf(csvParse())
+        let orig = proto.parseLine
+        for (let msg of ['Row length does not match headers', 'Row exceeds the maximum size']) {
+            let first = null
+            proto.parseLine = function(...args) {
+                try {
+                    return orig.apply(this, args)
+                }
+                catch (err) {
+                    if (first !== null) {
+                        throw first
+                    }
+                    first = err
+                }
+            }
+            let n = 0
+            try {
+                await chkFail(wdc.parseCsv('a\n1\n2\n', {
+                    mapValues: () => {
+                        n++
+                        throw new Error(n === 1 ? msg : 'other')
+                    },
+                }), 'can not parse csv', msg)
+            }
+            finally {
+                proto.parseLine = orig
+            }
+            assert.strictEqual(n, 2, '前提: 回呼拋錯2次')
+            assert.strictEqual(first.message, msg)
         }
     })
 
@@ -716,6 +756,39 @@ describe('optTypes', function() {
         ])
     })
 
+    it('主要引數無效者先行拒收, 不讀取opt(三函數相同): 不觸發存取器, 不輸出警告', async function() {
+        //spec: fp、inp無效即reject, 不讀opt; fp與data皆無效者報fp之訊息
+        //本案須在debug警告之案之後: 警告每行程同函數同鍵只出一次
+        let file = `${dir}/afile`
+        fs.writeFileSync(file, 'x')
+        let nRead = 0
+        let seen = []
+        let vals = { mode: 'bad', bom: 'bad', headers: 1, keys: 1, kphead: 1, debug: true, logDetail: true, funLog: (...args) => seen.push(args) }
+        let opt = {}
+        for (let k of Object.keys(vals)) {
+            Object.defineProperty(opt, k, {
+                enumerable: true,
+                get() {
+                    nRead++
+                    return vals[k]
+                },
+            })
+        }
+        let calls = await captureConsole(async () => {
+            for (let o of [opt, [], 'x', null]) {
+                for (let data of [[], [{ a: 1 }], 'bad', undefined]) {
+                    await chkFail(wdc.writeCsv('', data, o), 'invalid fp: must be a non-empty string')
+                    await chkFail(wdc.writeCsv(dir, data, o), 'invalid fp: must be a file or not exist')
+                    await chkFail(wdc.writeCsv(`${file}/t.csv`, data, o), 'invalid fp: must be under a folder')
+                }
+                await chkFail(wdc.readCsv('', o), 'invalid fp: must be a non-empty string')
+                await chkFail(wdc.readCsv(`${dir}/none.csv`, o), 'invalid fp: must be an existing file')
+                await chkFail(wdc.parseCsv('', o), 'invalid inp: must be a non-empty string')
+            }
+        })
+        assert.deepStrictEqual([nRead, seen, calls], [0, [], []])
+    })
+
     it('funLog拋錯不影響reject之訊息', async function() {
         await chkFail(wdc.parseCsv('a\n1', {
             mapValues: () => {
@@ -765,6 +838,28 @@ describe('optTypes', function() {
             },
         }
         assert.strictEqual(await wdc.writeCsv(fp, [['a']], opt), 'finish')
+    })
+
+    it('mapHeaders只在由第1列取得欄名時呼叫: headers給陣列、false或mode為mat時不呼叫', async function() {
+        //spec: headers給陣列代表無標頭列且以此為欄名, 沒有要轉換之標頭列
+        for (let [opt, expect, nCall] of [
+            [{}, [{ A: '1', B: '2' }], 2],
+            [{ headers: true }, [{ A: '1', B: '2' }], 2],
+            [{ headers: ['x', 'y'] }, [{ x: 'a', y: 'b' }, { x: '1', y: '2' }], 0],
+            [{ headers: false }, [{ 0: 'a', 1: 'b' }, { 0: '1', 1: '2' }], 0],
+            [{ mode: 'mat' }, [['a', 'b'], ['1', '2']], 0],
+        ]) {
+            let n = 0
+            let r = await wdc.parseCsv('a,b\n1,2\n', {
+                ...opt,
+                mapHeaders: (arg) => {
+                    n++
+                    return up(arg)
+                },
+            })
+            assert.deepStrictEqual(r, expect, JSON.stringify(opt))
+            assert.strictEqual(n, nCall, JSON.stringify(opt))
+        }
     })
 
     it('mat模式固定關閉標頭, headers之給值不影響', async function() {

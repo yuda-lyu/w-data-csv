@@ -11,6 +11,7 @@
 | R-WRITE-03 | writeCsv | `data`於開檔前讀完並檢查,無效者以固定訊息reject,不開檔、既有檔原樣保留;空陣列為合法資料 | 已套 |
 | R-WRITE-04 | writeCsv | 分批編碼與串流寫出:批界以估算字元數、不留單列尾批、BOM單獨寫、撞backpressure等drain | 已套 |
 | R-WRITE-05 | writeCsv | 原子寫入:同夾暫存檔寫完關閉後改名取代目標;任何失敗保留原檔、不遺留暫存檔 | 已套 |
+| R-PATH-01 | `readCsv`、`writeCsv`之`fp` | 進入函數時即定為一個絕對路徑,其後之檢查、開檔、暫存檔與改名都只用它;`..`依字面收合 | 已套 |
 | R-OPT-01 | 三函數之選項 | 只讀一般物件之自有屬性;未給與讀取拋錯維持預設;切欄相關鍵型別不合即reject | 已套 |
 | R-BUILD-01 | `toolg/gDistRollup.mjs`之`external` | 只列`require`後即為可呼叫者之套件;ESM-only者打包進產物 | 已套 |
 | R-ERR-01 | 三函數之失敗 | 一律reject固定詞彙之`Error`,不寫console,原錯誤只經診斷出口 | 已套 |
@@ -38,7 +39,7 @@
 
 ## R-WRITE-03 無效data之處置
 
-- **規則**:`writeCsv`於`fs.createWriteStream`之前:①檢查`data`為陣列(`isarr`,以型別標籤判定);②`mode: 'mat'`時各列須為陣列(`isarr`),以索引讀取各列**一次**並複製各格(`snapRow`);③`mode: 'ltdt'`時經`ltdtkeysheads2mat(..., { returnWithStateAndMsg: true })`判定(各列為物件、`opt.keys`),沿用其訊息;無列時wsemi不看`keys`即回成功,故改以單欄之樣本列判定,`opt.keys`無效者不論有無資料皆拒收;④首批於開檔前編碼,取得`getCsvStrFromData`對整份data之判定(僅含單一空列如`[[]]`為無效)與首批編碼之錯誤.任一不成立即`reject`固定訊息之`Error`、不開檔、既有檔原樣保留.空陣列`[]`為合法資料(與wsemi一致):寫出只含BOM之檔(`bom: false`為空檔).
+- **規則**:`writeCsv`於`fs.createWriteStream`之前:①檢查`data`為陣列(`isarr`,以型別標籤判定);②`mode: 'mat'`時各列須為陣列(`isarr`),以索引讀取各列**一次**並複製各格(`snapRow`);③`mode: 'ltdt'`時經`ltdtkeysheads2mat(..., { returnWithStateAndMsg: true })`判定(各列為物件、`opt.keys`),沿用其訊息;無列時wsemi不看`keys`即回成功,故改以單欄之樣本列判定,`opt.keys`無效者不論有無資料皆拒收,此時不交出`kphead`(無表頭可輸出,而wsemi會讀取其內之鍵);④首批於開檔前編碼,取得`getCsvStrFromData`對整份data之判定(僅含單一空列如`[[]]`為無效)與首批編碼之錯誤;wsemi以同一個`{ error }`回報判定訊息與編碼時所拋之值(可為任何型別,含字串),故只認與該固定訊息完全相同者(`msgEmptyRows`)為判定結果,其餘皆為編碼失敗並經診斷出口.任一不成立即`reject`固定訊息之`Error`、不開檔、既有檔原樣保留.空陣列`[]`為合法資料(與wsemi一致):寫出只含BOM之檔(`bom: false`為空檔).
 - **訊息(固定字串,不回顯輸入值或原錯誤文字)**:`invalid data: must be an array`、`invalid data[i]: must be an array`、wsemi之`invalid ltdt[i]: must be an object`與`invalid keys: ...`、`invalid data: must be an array of non-empty rows`、`invalid data: must be a readable array`(讀取`data`之列時拋錯,如取列之getter)、`can not convert data to csv`(取格值〔`ltdt`為欄值〕或編碼拋錯;兩種`mode`同).此兩者之原錯誤經診斷出口輸出(R-ERR-01).`opt.keys`、`opt.kphead`讀取拋錯即`invalid opt.keys|kphead: …`(決定輸出欄位,不取預設);`mode: 'mat'`不讀這兩鍵.
 - **讀取原則**:全部列與格於開檔前由`getMat`讀完,其後不再讀使用端之`data`,故呼叫後改動`data`不影響輸出;`getBatch`只讀`getMat`所建之複本.以索引讀取(同wsemi),各列、各格只讀一次,不依賴`iterator`或`slice`;空位照`data[i]`讀取(同wsemi,不另查自有鍵).`mode: 'mat'`之代價為各列之淺複本,大小同原列陣列、不複製字串內容(2026-12-28實測:10萬列×3欄約19 MB,40萬列×20欄約162 MB;`ltdt`本即另建一份).偽造`Symbol.toStringTag='Array'`之類陣列(`isarr`為真)之輸出等同整段交給`getCsvStrFromData`.
 - **改前行為**(2026-12-13實測,修前紅):`mat`模式非陣列或列不是可迭代者reject原生`TypeError`且既有檔被清為0 byte;`ltdt`模式幾乎一切無效`data`(含`undefined`、`'abc'`、`[[1,2]]`)皆resolve `finish`而既有檔只剩BOM;`mat`模式字串、`Set`、產生器等可迭代者被當資料寫出.
@@ -57,15 +58,23 @@
 
 ## R-WRITE-05 原子寫入
 
-- **規則**:①`fp`於讀`opt`與`data`之前判定(其getter為使用端程式,可能改變工作目錄或目標):`fsChkFileTarget`(非空字串、非純空白、無NUL、合法檔名〔各平台皆套Windows規則〕、非資料夾與特殊項目、上層非檔案),另以`fsGetEntryKind`(不跟進連結)只收`file`與`none`(`fsChkFileTarget`放行指向一般檔之連結),讀不到種類者亦拒收;失敗一律非同步reject.②暫存檔`genTmpFilePath('tmp', { fd: <目標資料夾>, prefix: '<檔名>.' })`,以`wx`排他建立;相對路徑於判定後隨即`path.resolve`一次(同在讀`opt`之前).③全部寫完且串流`close`後(`writableFinished`為真)才改名;④改名與刪除暫存檔遇`EPERM`、`EBUSY`、`EACCES`重試3次(非阻塞,50、100、150毫秒;同wsemi `fsWriteTextAtomic`),用盡即reject,**不退回就地覆寫**;每次改名前以同一函數(`assertKind`)重判目標種類,判不出者以其錯誤碼走同一重試,用盡即`can not replace target file`,不取代.⑤任何失敗刪除本次暫存檔、目標不動;`EEXIST`(非本次建立)不刪;刪不掉只經診斷出口回報,不蓋掉原失敗.
+- **規則**:①`fp`依R-PATH-01於讀`opt`與`data`之前判定,無效即reject而不讀兩者(同`parseCsv`、`readCsv`);目標之狀態以絕對路徑判定:`fsChkFileTarget`(非空字串、非純空白、無NUL、合法檔名〔各平台皆套Windows規則〕、非資料夾與特殊項目、上層非檔案),另以`fsGetEntryKind`(不跟進連結)只收`file`與`none`(`fsChkFileTarget`放行指向一般檔之連結),讀不到種類者亦拒收;失敗一律非同步reject.②暫存檔`genTmpFilePath('tmp', { fd: <目標資料夾>, prefix: '<檔名>.' })`,以`wx`排他建立.③全部寫完且串流`close`後(`writableFinished`為真)才改名;④改名與刪除暫存檔遇`EPERM`、`EBUSY`、`EACCES`重試3次(非阻塞,50、100、150毫秒;同wsemi `fsWriteTextAtomic`),用盡即reject,**不退回就地覆寫**;每次改名前以同一函數(`assertKind`)重判目標種類,判不出者以其錯誤碼走同一重試,用盡即`can not replace target file`;種類為資料夾、連結或特殊項目者以開檔前之同一訊息(`invalid fp: must be a file or not exist`,無`err.code`)reject;皆不取代.⑤任何失敗刪除本次暫存檔、目標不動;`EEXIST`(非本次建立)不刪;刪不掉只經診斷出口回報,不蓋掉原失敗.
 - **已知(刻意不處理)**:取代建立新檔,原檔之權限／屬性不沿用、其他硬連結仍指向舊內容;行程於寫入中途被終止可能留下`.tmp`;上層資料夾不存在時reject(不建立,同改前);POSIX上唯讀目標會被取代(`rename`語意),Windows上reject.
 - **盤點指令**(於套件根):
   - `git grep -nE "^[^/]*createWriteStream\(" -- src` → 1筆(`writeTmp`,對象為暫存檔).
   - `git grep -nE "fs\.promises\.(rename|unlink)\(" -- src` → 2筆(`replaceTarget`之改名、`removeTmp`之刪除),兩者皆包於`retryBusy`.
-  - `git grep -nE "fsGetEntryKind\(|assertKind\(" -- src` → 3筆(`assertKind`內之判定1筆,開檔前與改名前各呼叫1筆);`git grep -nE "path\.resolve\(" -- src` → 1筆(`writeCsv`首段).
+  - `git grep -nE "fsGetEntryKind\(|assertKind\(" -- src` → 3筆(`assertKind`內之判定1筆,開檔前與改名前各呼叫1筆).
   - `git grep -nE "writeFileSync|writeFile\(|copyFile|appendFile" -- src` → 0筆(不得出現就地寫入之備援).
 - **對應測試**:`test/writeAtomic.test.mjs`(含另一行程持檔之真實占用案、目錄連結、寫入期間換目標、判不出目標種類、`opt`與`data`取值或寫入期間改變工作目錄、並行寫入同一目標).
-- **刻意不套**:`readCsv`之相對路徑不先解析(交由開檔時解析):POSIX上`path.resolve`會改變`連結/../x`所指,且讀取不會寫到他處.
+
+## R-PATH-01 fp之定錨
+
+- **規則**:`readCsv`、`writeCsv`於執行任何使用端程式(`opt`與`data`之getter)之前,以`getFpAbs`(`path.resolve`)把`fp`轉為絕對路徑,其後之檢查、開檔、暫存檔與改名都只用此路徑.`..`依字面收合,不經連結解開.字面判定(`chkPath`)以原寫法為之且先於轉換:轉換後看不出空字串、結尾之分隔字元與`.`、收合`..`後消失之純空白段;名稱(Windows保留名等)、檔名長度與目標狀態由`fsChkFileTarget`以絕對路徑判定.取不到工作目錄(已被刪除)時`path.resolve`拋出系統原文,`getFpAbs`回`''`:`readCsv`報`invalid fp: must be an existing file`,`writeCsv`報`invalid fp: must be under a folder`.
+- **why**:POSIX之系統呼叫先解開連結才處理`..`,`path.resolve`則依字面;檢查用原寫法而寫入用轉換後者,`連結/../a.csv`之檢查與寫入即為不同檔(Linux實測),絕對寫法者則暫存檔與目標不在同一資料夾.Windows上Node於呼叫系統前即依字面收合,看不出此差異.
+- **盤點指令**:`git grep -nE "path\.resolve\(" -- src` → 1筆(`getFpAbs`);`git grep -nE "getFpAbs\(" -- src` → 2筆(`readCsv`、`getFpTarget`);`git grep -nE "fsIsFile\(|createReadStream\(|fsChkFileTarget\(" -- src` → 3筆,引數皆為`fpAbs`;`git grep -nE "chkPath\(" -- src` → 2筆,引數為`fp`.
+- **站點全集**:2個(`readCsv`、`writeCsv`);已套2、未套0、刻意不套0.
+- **已知**:①工作目錄本身之路徑含純空白之段,或(Windows)以點、空白結尾之段者,`writeCsv`之相對路徑亦拒收,與該檔之絕對寫法相同;②`readCsv`於POSIX亦收`a.csv/`、`不存在/../a.csv`(同Windows).
+- **對應測試**:`test/writeAtomic.test.mjs`(各步驟所用之路徑、`連結/..`〔須於POSIX執行才有鑑別力〕、原寫法之字面判定、取不到工作目錄)、`test/readOpt.test.mjs`(`opt`取值改變工作目錄、檢查與開啟之路徑)、`test/optTypes.test.mjs`(`fp`無效時不讀`opt`).
 
 ## R-OPT-01 選項之讀取與型別
 
@@ -82,11 +91,12 @@
 | `maxRowBytes` | 正整數(數字字串亦可) | reject |
 | `strict` | 布林 | reject |
 | `skipComments` | 布林或單一字元 | reject |
-| `mapHeaders`、`mapValues` | 函數,須同步回傳(`csv-parser`同步取用回傳值:回傳Promise者拋錯並先標記該Promise為已處理;拋假值時改拋`Error`,否則末列走`_flush`者promise永不結束) | reject |
+| `mapHeaders`、`mapValues` | 函數(`mapHeaders`只在以第1列為標頭時被`csv-parser`呼叫,`headers`給陣列或`false`、`mode: 'mat'`時不呼叫),須同步回傳(`csv-parser`同步取用回傳值:回傳Promise者拋錯並先標記該Promise為已處理;拋假值時改拋`Error`,否則末列走`_flush`者promise永不結束) | reject |
 | `bom`(`writeCsv`) | 布林 | 取`true` |
 | `keys`、`kphead`(`writeCsv`之`ltdt`) | 型別由wsemi `ltdtkeysheads2mat`判定(不論有無資料) | 讀取拋錯即reject |
 | `funLog`、`logDetail` | 函數、`true` | 不輸出 |
 
+- **回傳Promise之判定範圍**:依wsemi `ispm`(標籤判型,見其JSDoc):一般Promise、`async`函數之回傳與未改標籤之子類皆判得出;自訂`Symbol.toStringTag`之子類與其他帶`then`之物件照一般值成為格值,標籤偽造為`Promise`之物件則被拒.此為該函數之既定語意,本套件不另寫判定.
 - **診斷輸出之兩鍵**:於業務鍵之後以同一讀取器各讀一次成快照(`readDiagOpt`),只讀自有屬性,呼叫後改動`opt`不影響該次輸出.wsemi之`pickDiagOpt`以`o[k]`讀取(含繼承鍵),故不得直接以使用端之`opt`呼叫.
 
 - **盤點指令**:`git grep -nE "haskey|lodash-es/get\.js'.*opt|get\(opt" -- src` → 0筆;`git grep -nE "getOptReader\(" -- src` → 2筆(`genOptCsvParse`、`writeCsv`);`git grep -nE "pickDiagOpt\(" -- src` → 1筆(`readDiagOpt`);`git grep -nE "wrapCallback\(" -- src` → 2筆(`mapHeaders`、`mapValues`;三函數之使用端回呼除`funLog`外僅此二者,`funLog`回傳之Promise由wsemi處理).
@@ -94,11 +104,12 @@
 
 ## R-ERR-01 失敗之回報
 
-- **規則**:三函數失敗一律reject `Error`,訊息為固定詞彙、不含輸入值與路徑;檔案系統錯誤碼(大寫字母數字底線者)保留於`err.code`.不寫console;原錯誤僅於`opt.funLog`為函數或`opt.logDetail === true`時經wsemi `getDiag`輸出.解析段之固定訊息`Row length does not match headers`、`Row exceeds the maximum size`原樣沿用,其餘為`can not parse csv`;使用端回呼所拋者以錯誤物件本身判別(`rec.err`),文字與固定訊息相同時亦為`can not parse csv`;`readCsv`只有來源串流自身之錯誤報`can not read file`——`pipeline`任一段失敗會以同一錯誤`destroy`來源,故以解析段是否先發`error`判別.`writeCsv`讀取`data`或編碼失敗之原錯誤同樣經診斷出口.
+- **規則**:三函數失敗一律reject `Error`,訊息為固定詞彙、不含輸入值與路徑;檔案系統錯誤碼(大寫字母數字底線者)保留於`err.code`.不寫console;原錯誤僅於`opt.funLog`為函數或`opt.logDetail === true`時經wsemi `getDiag`輸出.解析段之固定訊息`Row length does not match headers`、`Row exceeds the maximum size`原樣沿用,其餘為`can not parse csv`;使用端回呼所拋者以錯誤物件本身判別(`errsCallback`,記錄該次解析所拋之每一個),文字與固定訊息相同、拋錯多次時亦為`can not parse csv`;`readCsv`只有來源串流自身之錯誤報`can not read file`——`pipeline`任一段失敗會以同一錯誤`destroy`來源,故以解析段是否先發`error`判別.`writeCsv`讀取`data`或編碼失敗之原錯誤同樣經診斷出口.
 - **不另處理**(2026-12-28實測無可達之輸入):`csv-parser`與`strip-bom-stream`之建構於選項通過R-OPT-01後不拋錯(1167組選項0次);同組成之管線以8種內容、6種切段長度、4組選項執行192次,48次失敗皆由解析段先出錯,`strip-bom-stream`與收集段0次.故不為「建構拋錯時關閉來源」「中段出錯另立訊息」增加程式.
+- **`csv-parser`於回呼拋錯後不再呼叫回呼**(2026-12-29以3.2.1實測:兩種回呼、4種內容經本套件,另直接逐段寫入,各僅1次),故記錄多個錯誤屬不依賴此行為之防護,測試以替身造出第2次拋錯.
 - **不經診斷出口者**:取原錯誤之`code`、`message`時拋錯(改視為無碼、無固定訊息,原錯誤本身仍已輸出);`fp`之判定(訊息即為原因);`opt`各鍵讀取拋錯(由`getOptReader`處理,訊息含鍵名).
 - **盤點指令**:`git grep -nE "^[^*/]*console\." -- src` → 0筆;`git grep -nE "Promise\.reject\(" -- src` → 2筆(`parseCsv`、`readCsv`,皆經`toError`／`toErrorParse`);`git grep -nE "diagFail\(" -- src` → 7筆(解析、讀檔、編碼、讀取`data`、刪暫存檔、寫檔、改名各1).
-- **對應測試**:`test/optTypes.test.mjs`(主控台0行、`funLog`／`logDetail`、大檔解析失敗不誤報讀取失敗、回呼所拋文字與固定訊息相同)、`test/writeInvalid.test.mjs`(讀取與編碼失敗之診斷輸出)、`test/readOpt.test.mjs`.
+- **對應測試**:`test/optTypes.test.mjs`(主控台0行、`funLog`／`logDetail`、大檔解析失敗不誤報讀取失敗、回呼所拋文字與固定訊息相同〔含拋錯2次〕)、`test/writeInvalid.test.mjs`(讀取與編碼失敗之診斷輸出,含所拋非`Error`者)、`test/readOpt.test.mjs`.
 
 ## R-BUILD-01 產物之外部相依
 

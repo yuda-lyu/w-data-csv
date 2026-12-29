@@ -303,7 +303,7 @@ describe('writeAtomic', function() {
         fs.writeFileSync(tar, ORIG)
         let r
         await withFs(fs, 'lstatSync', (orig) => (p, o) => {
-            if (p === tar) {
+            if (path.resolve(p) === path.resolve(tar)) {
                 return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false }
             }
             return orig(p, o)
@@ -462,6 +462,125 @@ describe('writeAtomic', function() {
         assert.ok(r.ok === true, `應resolve, 實際${r.e}`)
         assert.ok(fs.existsSync(`${d}/t.csv`))
         assert.deepStrictEqual(fs.readdirSync(other), [])
+        assert.deepStrictEqual(tmps(d), [])
+
+    })
+
+    it('檢查、暫存檔與改名皆用同一絕對路徑: 相對與絕對寫法之..皆先依字面收合', async function() {
+
+        //spec: fp於呼叫時即轉為絕對路徑, 路徑中之..依字面收合, 其後之檢查、暫存檔與改名都只用這個路徑
+        for (let exist of [true, false]) {
+            for (let abs of [false, true]) {
+                let label = `exist=${exist} abs=${abs}`
+                let d = newDir()
+                let target = path.resolve(d, 't.csv')
+                if (exist) {
+                    fs.writeFileSync(target, ORIG)
+                }
+                let fp = `${abs ? path.resolve(d) : d}/sub/../t.csv`
+                let seen = []
+                let rec = (key) => (orig) => (p, ...args) => {
+                    seen.push([key, p, args[0]])
+                    return orig.call(fs, p, ...args)
+                }
+                let r
+                await withFs(fs, 'statSync', rec('stat'), () => withFs(fs, 'lstatSync', rec('lstat'), () => withFs(fs, 'createWriteStream', rec('open'), () => withFs(fs.promises, 'rename', rec('rename'), async () => {
+                    r = await settle(wdc.writeCsv(fp, [['a']], { mode: 'mat' }))
+                }))))
+                assert.ok(r.ok === true, `${label}: 應resolve, 實際${r.e}`)
+                assert.strictEqual(fs.readFileSync(target, 'utf8'), `${BOM}"a"\r\n`, label)
+                for (let key of ['stat', 'lstat', 'open', 'rename']) {
+                    assert.ok(seen.some((v) => v[0] === key), `${label}: 前提: 用到${key}`)
+                }
+                for (let [key, p] of seen) {
+                    assert.strictEqual(p, path.resolve(p), `${label}: ${key}之路徑須為已收合之絕對路徑`)
+                }
+                assert.ok(seen.some((v) => v[0] === 'stat' && v[1] === target), `${label}: 檢查之對象須為目標`)
+                let [, tmp, to] = seen.find((v) => v[0] === 'rename')
+                assert.strictEqual(to, target, label)
+                assert.strictEqual(path.dirname(tmp), path.dirname(target), `${label}: 暫存檔須與目標同資料夾`)
+            }
+        }
+
+    })
+
+    it('路徑含「連結/..」: 檢查、寫入與讀回為同一檔, 不受連結所指處之同名項目影響', async function() {
+
+        //spec: 路徑中之..依字面收合, 不經連結解開(POSIX之系統呼叫會先解開連結; Windows由Node先行收合)
+        for (let abs of [false, true]) {
+            let d = newDir()
+            fs.mkdirSync(`${d}/work`)
+            fs.mkdirSync(`${d}/real/sub`, { recursive: true })
+            fs.mkdirSync(`${d}/real/t.csv`)
+            fs.symlinkSync(path.resolve(`${d}/real/sub`), `${d}/work/jn`, 'junction')
+            fs.writeFileSync(`${d}/work/t.csv`, ORIG)
+            let fp = `${abs ? path.resolve(d) : d}/work/jn/../t.csv`
+            let r = await settle(wdc.writeCsv(fp, [{ k: 'NEW' }]))
+            assert.ok(r.ok === true, `abs=${abs}: 應resolve, 實際${r.e}`)
+            assert.strictEqual(fs.readFileSync(`${d}/work/t.csv`, 'utf8'), `${BOM}"k"\r\n"NEW"\r\n`)
+            assert.deepStrictEqual(await wdc.readCsv(fp), [{ k: 'NEW' }])
+            assert.deepStrictEqual(fs.readdirSync(`${d}/real`).sort(), ['sub', 't.csv'])
+            assert.deepStrictEqual(tmps(`${d}/work`), [])
+        }
+
+    })
+
+    it('字面判定以原寫法為之: 收合..後即消失之純空白段亦拒收, 其他名稱之段照常', async function() {
+
+        //spec: 路徑含純空白之段者拒收(多為組路徑時帶入空白值所致); 先收合則看不到該段
+        for (let [seg, msg] of [[' ', 'invalid fp: must not contain a blank path segment'], ['ok', ''], ['nul', ''], ['x.', '']]) {
+            let d = newDir()
+            let r = await settle(wdc.writeCsv(`${d}/${seg}/../t.csv`, [['a']], { mode: 'mat' }))
+            if (msg !== '') {
+                chkFail(r, msg)
+                assert.deepStrictEqual(fs.readdirSync(d), [])
+            }
+            else {
+                assert.deepStrictEqual(r, { ok: true, v: 'finish' }, seg)
+                assert.deepStrictEqual(fs.readdirSync(d), ['t.csv'], seg)
+            }
+        }
+
+    })
+
+    it('取不到工作目錄: 相對路徑以固定訊息reject, 絕對路徑照常', async function() {
+
+        //spec: 失敗一律reject固定詞彙之Error; 工作目錄已被刪除時process.cwd拋出系統原文
+        let d = newDir()
+        let abs = path.resolve(d, 't.csv')
+        let boom = () => () => {
+            throw Object.assign(new Error('cwd-secret'), { code: 'ENOENT' })
+        }
+        let rs = []
+        let opt = { mode: 'mat' }
+        await withFs(process, 'cwd', boom, async () => {
+            rs.push(await settle(wdc.writeCsv('t.csv', [['a']], opt)))
+            rs.push(await settle(wdc.readCsv('t.csv', opt)))
+            rs.push(await settle(wdc.writeCsv(abs, [['a']], opt)))
+            rs.push(await settle(wdc.readCsv(abs, opt)))
+        })
+        chkFail(rs[0], 'invalid fp: must be under a folder')
+        chkFail(rs[1], 'invalid fp: must be an existing file')
+        assert.deepStrictEqual(rs.slice(2), [{ ok: true, v: 'finish' }, { ok: true, v: [['a']] }])
+
+    })
+
+    it('寫入期間目標被換成資料夾: 改名前即拒, 訊息同開檔前且無錯誤碼, 該資料夾保留', async function() {
+
+        //spec: 改名前重判目標種類, 為資料夾、連結或特殊項目者以invalid fp之訊息reject(無err.code)
+        let d = newDir()
+        let fp = `${d}/t.csv`
+        fs.writeFileSync(fp, ORIG)
+        let r
+        await atFirstWrite(() => {
+            fs.unlinkSync(fp)
+            fs.mkdirSync(fp)
+        }, async () => {
+            r = await settle(wdc.writeCsv(fp, [['a']], { mode: 'mat' }))
+        })
+        chkFail(r, 'invalid fp: must be a file or not exist')
+        assert.ok(!('code' in r.e), '無錯誤碼')
+        assert.ok(fs.statSync(fp).isDirectory())
         assert.deepStrictEqual(tmps(d), [])
 
     })

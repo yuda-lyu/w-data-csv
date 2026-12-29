@@ -109,7 +109,7 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 // => [ [ '5" pipe', 'a,b', 'c,d' ] ]
 ```
 
-`fp` 與 `data` 於開檔前檢查,無效者以固定訊息 reject `Error`、不開檔,**既有檔原樣保留**:
+`fp` 與 `data` 於開檔前檢查,無效者以固定訊息 reject `Error`、不開檔,**既有檔原樣保留**(`fp` 無效時不讀取 `opt` 與 `data`):
 
 | 情形 | reject 訊息 |
 | --- | --- |
@@ -123,17 +123,24 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 | 讀取 `data` 之列時拋錯(如取列之 getter 拋錯) | `invalid data: must be a readable array` |
 | 取格值(`mode: 'ltdt'` 為欄值)或編碼時拋錯 | `can not convert data to csv` |
 
-空陣列 `[]` 為合法資料,寫出只含 BOM 之檔(`bom: false` 時為空檔)並回 `finish`。
+空陣列 `[]` 為合法資料,寫出只含 BOM 之檔(`bom: false` 時為空檔)並回 `finish`,不讀取 `opt.kphead` 內之鍵。
 
 全部列與格於開檔前讀取,各僅一次,呼叫後改動 `data` 不影響輸出。`mode: 'mat'` 為此於寫入期間另占一份各列之淺複本(大小同原列陣列,不複製字串內容)。
 
 ### writeCsv 之寫入方式
 
-內容先寫到與目標同資料夾之暫存檔(`<檔名>.<pid>.<亂數>.tmp`),全部寫完並關閉後才改名取代目標。任何失敗(後批無法編碼、磁碟空間不足、改名失敗)皆刪除暫存檔、**目標維持原內容**並 reject(`can not convert data to csv`、`can not write file`、`can not replace target file`,檔案系統之錯誤碼在 `err.code`)。
+內容先寫到與目標同資料夾之暫存檔(`<檔名>.<pid>.<亂數>.tmp`),全部寫完並關閉後才改名取代目標。任何失敗皆刪除暫存檔、**不動目標**並 reject,檔案系統之錯誤碼在 `err.code`:
+
+| 開檔後之失敗 | reject 訊息 |
+| --- | --- |
+| 後批無法編碼 | `can not convert data to csv` |
+| 暫存檔無法寫出(如上層資料夾不存在、磁碟空間不足) | `can not write file` |
+| 改名失敗,或改名前讀不到目標之種類(如無權限) | `can not replace target file` |
+| 寫入期間目標被換成資料夾、連結或特殊項目 | `invalid fp: must be a file or not exist`(同開檔前之訊息,無 `err.code`) |
 
 - 改名遇占用類錯誤(`EPERM`、`EBUSY`、`EACCES`,例如 Windows 上目標被他行程開著)重試 3 次(間隔 50、100、150 毫秒),用盡即 reject,不退回就地覆寫
 - 改名前重新確認目標仍為一般檔案或不存在,無法確認者不取代
-- 相對路徑以呼叫時之工作目錄解析
+- `fp` 於呼叫時即轉為絕對路徑,檢查、暫存檔與改名都只用此路徑:相對路徑以當時之工作目錄解析;路徑中之 `..` 先依字面收合,不經連結解開(`連結/../a.csv` 為連結旁之 `a.csv`,各平台相同)。`readCsv` 之 `fp` 亦同
 - 上層資料夾不存在時 reject,不建立資料夾
 - 同一目標同時多次呼叫時,結果為其中一次之完整內容
 - 取代會建立新檔:原檔之權限與屬性不沿用,原檔之其他硬連結仍指向舊內容;行程於寫入中途被終止時可能留下暫存檔
@@ -153,7 +160,7 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 | `maxRowBytes` | 正整數 |
 | `strict` | 布林 |
 | `skipComments` | 布林,或單一字元 |
-| `mapHeaders`、`mapValues` | 函數,須同步回傳;拋錯或回傳 Promise 者以 `can not parse csv` reject |
+| `mapHeaders`、`mapValues` | 函數,須同步回傳;拋錯或回傳 Promise(含 `async` 函數)者以 `can not parse csv` reject,其他帶 `then` 之物件照一般值處理。`mapHeaders` 只在以第 1 列為標頭時呼叫,`headers` 給陣列或 `false`、`mode: 'mat'` 時不呼叫(給陣列者直接給轉換後之欄名) |
 
 `writeCsv` 之 `bom` 只收布林,其他值取預設 `true`。
 
@@ -164,6 +171,13 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 要知道哪個選項因非預期而改用預設(`mode`、`bom` 之值不合,或解析選項讀取時拋錯),給 `opt.debug: true`:警告以 `(訊息, 資訊物件)` 交給 `opt.funLog`,未給 `funLog` 時寫 `console.warn`;訊息不含傳入之值,同一函數之同一鍵每行程只警告一次。
 
 ## Breaking changes
+
+Versions after 1.0.108:
+
+- **`readCsv` and `writeCsv` turn `fp` into an absolute path when they are called, and use only that path afterwards.** A getter in `opt` that changes the working directory no longer makes `readCsv` read a file of the same name elsewhere. `..` is collapsed by its text, without following links. On Linux and macOS, `link/../a.csv` (`link` being a symbolic link to a folder) now always means the `a.csv` beside `link`. Before, `readCsv` opened the `a.csv` beside the folder that `link` points to, and so did `writeCsv` for an absolute path; for a relative path `writeCsv` checked that file but wrote the one beside `link`. Pass `path.join(fs.realpathSync('link'), '../a.csv')` to reach the other file. For the same reason `readCsv` on those systems now accepts `a.csv/` and `missing/../a.csv`, as it already did on Windows.
+- **`writeCsv` with `data: []` no longer reads the keys inside `opt.kphead`.** Before, a throwing getter there rejected `can not convert data to csv`; now the empty file is written and the call resolves `finish`. Nothing to change unless you relied on that rejection.
+- **`writeCsv` rejects an invalid `fp` before it reads `opt`,** like `parseCsv` and `readCsv`. Getters in `opt` are not called and `opt.debug` prints no warning for that call; fix `fp` first to see the warnings.
+- **`writeCsv` with a relative `fp` rejects `invalid fp: must be under a folder` when the working directory no longer exists.** Before, the message was the system's own text.
 
 Versions after 1.0.107:
 

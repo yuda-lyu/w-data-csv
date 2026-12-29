@@ -1,4 +1,5 @@
 import fs from 'fs'
+import path from 'path'
 import assert from 'assert'
 import wdc from '../src/WDataCsv.mjs'
 
@@ -113,6 +114,63 @@ describe('readOpt', function() {
         assert.strict.deepEqual(rParse, [{ NAME: 'Daffy Duck', AGE: '24' }])
 
         fs.unlinkSync(fp)
+    })
+
+    it('test cwd, 相對路徑以呼叫時之工作目錄解析: opt之取值改變工作目錄, 仍讀呼叫時所指之檔', async function() {
+        let dir = './test/_tmp/readOpt'
+        fs.rmSync(dir, { recursive: true, force: true })
+        for (let [fd, v] of [['a', 'A'], ['b', 'B']]) {
+            fs.mkdirSync(`${dir}/${fd}`, { recursive: true })
+            fs.writeFileSync(`${dir}/${fd}/x.csv`, `k\n${v}\n`)
+        }
+        let other = path.resolve(dir, 'b')
+        let cwd = process.cwd()
+        try {
+            for (let k of ['mode', 'separator', 'maxRowBytes', 'funLog']) {
+                process.chdir(path.resolve(cwd, dir, 'a'))
+                let n = 0
+                let opt = Object.defineProperty({}, k, {
+                    enumerable: true,
+                    get() {
+                        n++
+                        process.chdir(other)
+                    },
+                })
+                let r = await wdc.readCsv('./x.csv', opt)
+                assert.strict.equal(n > 0, true)
+                assert.strict.equal(process.cwd(), other)
+                assert.strict.deepEqual(r, [{ k: 'A' }])
+            }
+        }
+        finally {
+            process.chdir(cwd)
+            fs.rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it('test path, 檢查與開啟皆用同一絕對路徑, 路徑中之..依字面收合', async function() {
+        let target = path.resolve('./g-test-in.csv')
+        let origs = [fs.lstatSync, fs.createReadStream]
+        for (let fp of ['./none/../g-test-in.csv', `${path.resolve('.')}/none/../g-test-in.csv`]) {
+            let seen = []
+            fs.lstatSync = (p, ...args) => {
+                seen.push(['check', p])
+                return origs[0](p, ...args)
+            }
+            fs.createReadStream = (p, ...args) => {
+                seen.push(['open', p])
+                return origs[1](p, ...args)
+            }
+            let r
+            try {
+                r = await wdc.readCsv(fp)
+            }
+            finally {
+                [fs.lstatSync, fs.createReadStream] = origs
+            }
+            assert.strict.equal(r.length, 2)
+            assert.strict.deepEqual(seen, [['check', target], ['open', target]])
+        }
     })
 
     it('test error, stream錯誤轉為reject且不拋出未捕獲例外', async function() {
