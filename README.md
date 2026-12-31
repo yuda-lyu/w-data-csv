@@ -114,7 +114,8 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 | 情形 | reject 訊息 |
 | --- | --- |
 | `fp` 不是非空字串、為純空白、含 NUL、不是檔案路徑或檔名過長 | `invalid fp: …`(如 `invalid fp: must be a non-empty string`) |
-| 目標為資料夾、連結或特殊項目,或讀不到其種類(如無權限) | `invalid fp: must be a file or not exist` |
+| 目標為資料夾、連結或特殊項目 | `invalid fp: must be a file or not exist` |
+| 讀不到目標之種類(如無權限) | `invalid fp: must be a file or not exist`,檔案系統之錯誤碼在 `err.code` |
 | 上層路徑為檔案 | `invalid fp: must be under a folder` |
 | `data` 不是陣列 | `invalid data: must be an array` |
 | `mode: 'mat'` 時第 `i` 列不是陣列 | `invalid data[i]: must be an array` |
@@ -171,6 +172,10 @@ console.log(await WDataCsv.readCsv('./out.csv', { mode: 'mat' }))
 要知道哪個選項因非預期而改用預設(`mode`、`bom` 之值不合,或解析選項讀取時拋錯),給 `opt.debug: true`:警告以 `(訊息, 資訊物件)` 交給 `opt.funLog`,未給 `funLog` 時寫 `console.warn`;訊息不含傳入之值,同一函數之同一鍵每行程只警告一次。
 
 ## Breaking changes
+
+Versions after 1.0.109:
+
+- **`writeCsv` keeps the file system error code in `err.code` when it cannot read the kind of the target before opening it** (for example `EACCES`). The message stays `invalid fp: must be a file or not exist`; a target that is a folder, a link or a special entry has no `err.code`. Nothing to change unless you relied on `err.code` being absent.
 
 Versions after 1.0.108:
 

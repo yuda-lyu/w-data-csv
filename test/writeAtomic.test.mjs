@@ -1,6 +1,7 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import { inspect } from 'util'
 import { spawn } from 'child_process'
 import { Writable } from 'stream'
 import wdc from '../src/WDataCsv.mjs'
@@ -380,22 +381,75 @@ describe('writeAtomic', function() {
 
     })
 
-    it('開檔前讀不到目標之種類: 即拒且不建立暫存檔', async function() {
+    //denyStat, 同denyLstat而為跟進連結之statSync(fsChkFileTarget先以此判定)
+    let denyStat = (fp, code, fn) => withFs(fs, 'statSync', (orig) => (p, o) => {
+        if (path.resolve(p) === path.resolve(fp)) {
+            throw Object.assign(new Error('denied'), { code })
+        }
+        return orig(p, o)
+    }, fn)
+
+    it('開檔前讀不到目標之種類: 即拒且不建立暫存檔, 保留系統錯誤碼', async function() {
+
+        //spec: 開檔前讀不到目標之種類者以同一訊息拒收, 並於err.code保留系統錯誤碼(同改名前之檢查)
+        for (let code of ['EIO', 'EACCES', 'EPERM', 'EBUSY']) {
+            for (let both of [false, true]) { //both: 跟進連結與不跟進連結之狀態皆讀不到(如上層無權限)
+                let d = newDir()
+                let fp = `${d}/t.csv`
+                fs.writeFileSync(fp, ORIG)
+                let nOpen = 0
+                let r
+                let run = () => denyLstat(fp, code, both ? 9 : 1, async () => {
+                    r = await settle(wdc.writeCsv(fp, [['a']], { mode: 'mat' }))
+                })
+                await withFs(fs, 'createWriteStream', (orig) => (...args) => {
+                    nOpen++
+                    return orig(...args)
+                }, () => (both ? denyStat(fp, code, run) : run()))
+                chkFail(r, 'invalid fp: must be a file or not exist', code)
+                assert.ok(!inspect(r.e, { depth: 8, showHidden: true }).includes('denied'), '不含原錯誤之文字')
+                assert.strictEqual(nOpen, 0)
+                assert.strictEqual(fs.readFileSync(fp, 'utf8'), ORIG)
+                assert.deepStrictEqual(tmps(d), [])
+            }
+        }
+
+    })
+
+    it('開檔前只有跟進連結之狀態讀不到: 照舊即拒, 原檔不變', async function() {
 
         let d = newDir()
         let fp = `${d}/t.csv`
         fs.writeFileSync(fp, ORIG)
-        let nOpen = 0
         let r
-        await withFs(fs, 'createWriteStream', (orig) => (...args) => {
-            nOpen++
-            return orig(...args)
-        }, () => denyLstat(fp, 'EIO', 1, async () => {
+        await denyStat(fp, 'EACCES', async () => {
             r = await settle(wdc.writeCsv(fp, [['a']], { mode: 'mat' }))
-        }))
+        })
         chkFail(r, 'invalid fp: must be a file or not exist')
-        assert.strictEqual(nOpen, 0)
         assert.strictEqual(fs.readFileSync(fp, 'utf8'), ORIG)
+        assert.deepStrictEqual(tmps(d), [])
+
+    })
+
+    it('目標之種類不符或fp無效: 沒有err.code, 訊息照舊', async function() {
+
+        //spec: 種類不符者本就沒有錯誤碼; 其餘fp無效者亦同
+        let d = newDir()
+        let real = `${d}/real`
+        fs.mkdirSync(real)
+        fs.symlinkSync(path.resolve(real), `${d}/jn`, 'junction')
+        fs.writeFileSync(`${d}/f.txt`, 'x')
+        for (let [fp, message] of [
+            [real, 'invalid fp: must be a file or not exist'],
+            [`${d}/jn`, 'invalid fp: must be a file or not exist'],
+            [`${d}/f.txt/t.csv`, 'invalid fp: must be under a folder'],
+            [`${d}/${'a'.repeat(300)}.csv`, 'invalid fp: file name too long'],
+            ['', 'invalid fp: must be a non-empty string'],
+        ]) {
+            let r = await settle(wdc.writeCsv(fp, [['a']], { mode: 'mat' }))
+            chkFail(r, message)
+            assert.ok(!('code' in r.e), message)
+        }
 
     })
 

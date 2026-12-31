@@ -12,7 +12,7 @@
 | `writeCsv`無效`data`處置 | 已做:開檔前讀完全部列與格(各僅一次)、reject固定訊息、不開檔、既有檔保留;`[]`為合法且不讀`opt.kphead`內之鍵;`opt.keys`無效者不論有無資料皆拒收;原錯誤(含所拋之非`Error`值)經診斷出口 | R-WRITE-03、R-ERR-01 | `test/writeInvalid.test.mjs` |
 | `writeCsv`分批編碼與串流 | 已做:估算字元數批界、不留單列尾批、BOM單獨寫、backpressure、等`drain`時串流出錯不懸置 | R-WRITE-04 | `test/writeBatch.test.mjs`、`test/writeLarge.test.mjs` |
 | 主入口`dist`(UMD)可用 | 已做:ESM-only之`strip-bom-stream`打包進產物,不列為外部相依 | R-BUILD-01 | `test/distExternals.test.mjs` |
-| `writeCsv`原子寫入與`fp`檢查 | 已做:同夾暫存檔改名取代、占用類重試、目標種類拒收(判不出者亦拒)、檢查與暫存檔及改名用同一絕對路徑、`fp`無效時不讀`opt`與`data` | R-WRITE-05、R-PATH-01 | `test/writeAtomic.test.mjs` |
+| `writeCsv`原子寫入與`fp`檢查 | 已做:同夾暫存檔改名取代、占用類重試、目標種類拒收(判不出者亦拒,開檔前與改名前皆保留`err.code`)、檢查與暫存檔及改名用同一絕對路徑、`fp`無效時不讀`opt`與`data` | R-WRITE-05、R-PATH-01 | `test/writeAtomic.test.mjs` |
 | JSDoc之`@example` | 已做:逐段可直接執行,輸出與所寫相符 | (README與JSDoc) | `test/docExamples.test.mjs` |
 
 ## 已知缺口與待辦
@@ -22,11 +22,14 @@
 - 工作目錄本身之路徑含不合名稱之段者,`writeCsv`之相對路徑亦拒收(R-PATH-01已知①).
 - `headers`為`false`時`csv-parser`強制關閉`strict`;`skipComments`給多位元組字元時僅比對首個byte(`csv-parser`行為).
 - `writeCsv`之`mode: 'mat'`於寫入期間另占一份各列之淺複本(R-WRITE-03).
-- 破壞性之行為變更(已於README〈Breaking changes〉說明):失敗一律reject `Error`、選項型別不合改reject、`opt`須為一般物件、`writeCsv`以改名取代目標等;`mat`模式之`[[]]`、非陣列之可迭代資料改reject;`ltdt`模式之無效`data`或`keys`改reject;晚於1.0.108、晚於1.0.107者各列一段.
+- 破壞性之行為變更(已於README〈Breaking changes〉說明):失敗一律reject `Error`、選項型別不合改reject、`opt`須為一般物件、`writeCsv`以改名取代目標等;`mat`模式之`[[]]`、非陣列之可迭代資料改reject;`ltdt`模式之無效`data`或`keys`改reject;晚於1.0.109、晚於1.0.108、晚於1.0.107者各列一段.
 
 ## 最近一次驗證
 
-- 版本基準:wsemi 1.9.129(已安裝);版號1.0.108.
+- 版本基準:wsemi 1.9.133(已安裝);版號1.0.109.
+- 2026-12-31(sh2053):開檔前讀不到目標之種類者保留系統錯誤碼`err.code`,訊息不變;種類不符者照舊沒有.
+  - `fsChkFileTarget`自身讀不到狀態時只回種類不合之訊息,故該訊息亦經`assertKind`取得錯誤碼(上層無權限時兩者皆讀不到).
+  - 測試: `writeAtomic`改寫1案、另加2案;全套204案綠.改前之`src`下改寫之案轉紅,另2案為釘住之現行行為;改動行之機械變異18/18與逐條改回舊寫法2/2皆轉紅.
 - 2026-12-29(cs1850):外審發現之修正.
   - 路徑:`readCsv`、`writeCsv`於進入時定為一個絕對路徑,其後只用它;`fp`無效即拒,不讀`opt`.
   - 資料與錯誤:空資料不讀`kphead`內之鍵、編碼所拋之字串不當成固定訊息、記錄回呼所拋之每一個錯誤.

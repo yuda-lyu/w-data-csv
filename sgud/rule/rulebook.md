@@ -58,7 +58,7 @@
 
 ## R-WRITE-05 原子寫入
 
-- **規則**:①`fp`依R-PATH-01於讀`opt`與`data`之前判定,無效即reject而不讀兩者(同`parseCsv`、`readCsv`);目標之狀態以絕對路徑判定:`fsChkFileTarget`(非空字串、非純空白、無NUL、合法檔名〔各平台皆套Windows規則〕、非資料夾與特殊項目、上層非檔案),另以`fsGetEntryKind`(不跟進連結)只收`file`與`none`(`fsChkFileTarget`放行指向一般檔之連結),讀不到種類者亦拒收;失敗一律非同步reject.②暫存檔`genTmpFilePath('tmp', { fd: <目標資料夾>, prefix: '<檔名>.' })`,以`wx`排他建立.③全部寫完且串流`close`後(`writableFinished`為真)才改名;④改名與刪除暫存檔遇`EPERM`、`EBUSY`、`EACCES`重試3次(非阻塞,50、100、150毫秒;同wsemi `fsWriteTextAtomic`),用盡即reject,**不退回就地覆寫**;每次改名前以同一函數(`assertKind`)重判目標種類,判不出者以其錯誤碼走同一重試,用盡即`can not replace target file`;種類為資料夾、連結或特殊項目者以開檔前之同一訊息(`invalid fp: must be a file or not exist`,無`err.code`)reject;皆不取代.⑤任何失敗刪除本次暫存檔、目標不動;`EEXIST`(非本次建立)不刪;刪不掉只經診斷出口回報,不蓋掉原失敗.
+- **規則**:①`fp`依R-PATH-01於讀`opt`與`data`之前判定,無效即reject而不讀兩者(同`parseCsv`、`readCsv`);目標之狀態以絕對路徑判定:`fsChkFileTarget`(非空字串、非純空白、無NUL、合法檔名〔各平台皆套Windows規則〕、非資料夾與特殊項目、上層非檔案),另以`fsGetEntryKind`(不跟進連結)只收`file`與`none`(`fsChkFileTarget`放行指向一般檔之連結),讀不到種類者亦以同一訊息拒收並附系統錯誤碼`err.code`(`fsChkFileTarget`自身讀不到狀態時不回錯誤碼,故其回種類不合之訊息者仍經`assertKind`取得;種類不符者無`err.code`);失敗一律非同步reject.②暫存檔`genTmpFilePath('tmp', { fd: <目標資料夾>, prefix: '<檔名>.' })`,以`wx`排他建立.③全部寫完且串流`close`後(`writableFinished`為真)才改名;④改名與刪除暫存檔遇`EPERM`、`EBUSY`、`EACCES`重試3次(非阻塞,50、100、150毫秒;同wsemi `fsWriteTextAtomic`),用盡即reject,**不退回就地覆寫**;每次改名前以同一函數(`assertKind`)重判目標種類,判不出者以其錯誤碼走同一重試,用盡即`can not replace target file`;種類為資料夾、連結或特殊項目者以開檔前之同一訊息(`invalid fp: must be a file or not exist`,無`err.code`)reject;皆不取代.⑤任何失敗刪除本次暫存檔、目標不動;`EEXIST`(非本次建立)不刪;刪不掉只經診斷出口回報,不蓋掉原失敗.
 - **已知(刻意不處理)**:取代建立新檔,原檔之權限／屬性不沿用、其他硬連結仍指向舊內容;行程於寫入中途被終止可能留下`.tmp`;上層資料夾不存在時reject(不建立,同改前);POSIX上唯讀目標會被取代(`rename`語意),Windows上reject.
 - **盤點指令**(於套件根):
   - `git grep -nE "^[^/]*createWriteStream\(" -- src` → 1筆(`writeTmp`,對象為暫存檔).
